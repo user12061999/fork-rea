@@ -1,10 +1,10 @@
 import { NonzeroByteCounts } from "../domain/nonzeroByteCounts.js";
-import type { FileHandle } from "node:fs/promises";
+import type { ByteSource } from "../domain/byteSource.js";
 import { unaccountedBytes } from "../domain/unaccountedBytes.js";
-import { readArtifactFileBytes } from "./ArtifactFileRange.js";
+import { readExactArtifactSource } from "./ArtifactFileRange.js";
 
 export const unityFsCoverageLimitations = async (input: {
-  readonly handle: Pick<FileHandle, "read">;
+  readonly source: ByteSource;
   readonly header: {
     readonly declaredSize: number;
     readonly compressedBlocksInfoSize: number;
@@ -38,9 +38,9 @@ export const unityFsCoverageLimitations = async (input: {
   const counts = new NonzeroByteCounts();
   for (const range of padding) {
     if (range.size <= 0) continue;
-    const bytes = await readArtifactFileBytes(
+    const bytes = await readExactArtifactSource(
       "unityfs",
-      input.handle,
+      input.source,
       range.offset,
       range.size,
       header.declaredSize,

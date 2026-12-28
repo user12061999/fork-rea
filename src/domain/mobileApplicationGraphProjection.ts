@@ -17,6 +17,7 @@ import { EvidenceIntegrityError } from "./evidenceErrors.js";
 import { analysisInputErrorFromIssues } from "./inputIssueProjection.js";
 import { err, ok, type Result } from "./result.js";
 import { digestSchema, prefixedDigestSchema } from "./digests.js";
+import type { UnityAsset } from "./unityAsset.js";
 
 export const projectionEvidenceIdSchema = prefixedDigestSchema("ev");
 export const projectionPathSchema = z.string().min(1);
@@ -159,8 +160,11 @@ export const projectionCoverage = (
 };
 
 export type ProjectedInventoryEntry = {
+  readonly occurrenceId: string;
+  readonly parentOccurrenceId: string | null;
   readonly path: string;
   readonly sourcePath?: string;
+  readonly unityAsset?: UnityAsset;
   readonly kind: ParsedInventorySet["inventory"]["occurrences"][number]["entry_kind"];
 } & (
   | { readonly component: ProjectedComponent; readonly unavailable: undefined }
@@ -187,6 +191,8 @@ export const projectedInventoryEntries = (
     .map((occurrence): ProjectedInventoryEntry => {
       const path = occurrence.logical_path;
       const identity = {
+        occurrenceId: occurrence.occurrence_id,
+        parentOccurrenceId: occurrence.parent_occurrence_id,
         path,
         kind: occurrence.entry_kind,
         ...(occurrence.source_path === undefined
@@ -215,6 +221,11 @@ export const projectedInventoryEntries = (
       }
       return {
         ...identity,
+        ...(occurrence.unity_asset === undefined ||
+        occurrence.hash_status !== "verified" ||
+        occurrence.encrypted
+          ? {}
+          : { unityAsset: occurrence.unity_asset }),
         component: {
           path,
           artifact_id: node.artifact_id,

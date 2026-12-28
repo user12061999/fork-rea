@@ -23,11 +23,15 @@ import {
   parseEvidence,
   type Evidence,
 } from "../../../src/domain/evidence.js";
-import { fragmentInventoryEvidence } from "../../fixtures/artifactEvidence.js";
+import {
+  artifactOccurrenceAt,
+  fragmentInventoryEvidence,
+} from "../../fixtures/artifactEvidence.js";
 import { parseMcpToolError } from "../../fixtures/mcpToolError.js";
 import { createTestBinarySession } from "../../fixtures/binarySession.js";
 import { createTestTempDirectory } from "../../fixtures/temporaryDirectory.js";
 import { createApplicationMcpHarness } from "../../fixtures/applicationMcpHarness.js";
+import { buildUnitySerializedFile } from "../../fixtures/unitySerializedFile.js";
 
 const { runProviderAnalysis } = createDirectAnalysis({});
 
@@ -56,6 +60,10 @@ const writeApk = async (directory: string): Promise<string> => {
     ),
   );
   await writer.add("lib/x86_64/libfixture.so", new TextReader("fixture"));
+  await writer.add(
+    "assets/bin/Data/level0",
+    new Uint8ArrayReader(buildUnitySerializedFile()),
+  );
   await writeFile(path, await writer.close());
   return path;
 };
@@ -198,7 +206,10 @@ it("advertises and executes Android and Apple inventory projections", async () =
   const client = await connect();
   const { tools } = await client.listTools();
   const names = new Set(tools.map(({ name }) => name));
-  expect(names.has("project_android_application_graph")).toBe(true);
+  expect(
+    tools.find(({ name }) => name === "project_android_application_graph")
+      ?.description,
+  ).toContain("unity_candidates");
   expect(names.has("project_apple_application_graph")).toBe(true);
 
   const root = await createTestTempDirectory("rea-mobile-graph-mcp-");
@@ -355,6 +366,12 @@ it("projects a single inventory page as partial and links only that source", asy
   );
   expect(result.components.dex).toEqual([]);
   expect(result.unavailable_components).toEqual([]);
+  const scene = artifactOccurrenceAt(facts, "assets/bin/Data/level0");
+  expect(result.unity_assets).toEqual([]);
+  expect(result.unity_candidates).toEqual([
+    { role: "scene-candidate", occurrence_ids: [scene.occurrence_id] },
+  ]);
+  expect(result.runtime_families).toEqual([]);
   const dex = facts.occurrences.find(
     ({ logical_path }) => logical_path === "classes.dex",
   );
@@ -394,6 +411,18 @@ it("projects a single inventory page as partial and links only that source", asy
     parseEvidence(completed.structuredContent).normalized_result,
   );
   expect(resolved.coverage.inventory_complete).toBe(true);
+  expect(resolved.unity_candidates).toEqual(result.unity_candidates);
+  expect(resolved.unity_assets).toEqual([
+    {
+      occurrence_id: scene.occurrence_id,
+      path: scene.logical_path,
+      inspection: scene.unity_asset,
+    },
+  ]);
+  expect(scene.unity_asset).toMatchObject({
+    kind: "serialized-file",
+    objects: { status: "counted", total: 4 },
+  });
   expect(resolved.components.dex).toContainEqual(
     expect.objectContaining({
       path: "classes.dex",

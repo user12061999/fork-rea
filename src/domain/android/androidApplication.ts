@@ -1,3 +1,4 @@
+import { unitySceneSchema } from "./unityScenes.js";
 import { isJavaScriptApplicationFormat } from "../javascript/javascriptApplicationFormats.js";
 import { bridgeCandidateCoverageSchema } from "../bridgeCandidateProjection.js";
 import { z } from "zod";
@@ -25,16 +26,15 @@ import { compareUnicodeCodePoints } from "../unicodeCodePointOrder.js";
 import { ok, type Result } from "../result.js";
 import { isV1SignatureMetadataName } from "../apkSignature/apkV1MetadataName.js";
 
-import { apkNativeLibraryAbiDirectory } from "./apkNativeLibraryPath.js";
+import {
+  apkAbiDirectorySchema,
+  classifyApkMemberPaths,
+  unityApkAssetSchema,
+  unityApkCandidateSchema,
+} from "./apkMemberPaths.js";
 
 const nativeLibraryComponentSchema = projectedComponentSchema.extend({
-  abi_directory: z
-    .string()
-    .min(1)
-    .nullable()
-    .describe(
-      "ABI directory from the root lib/<abi>/<name>.so path, when present",
-    ),
+  abi_directory: apkAbiDirectorySchema,
 });
 
 export const androidApplicationProjectionResultSchema = z.strictObject({
@@ -63,6 +63,21 @@ export const androidApplicationProjectionResultSchema = z.strictObject({
       "unity",
     ]),
   ),
+  unity_candidates: z
+    .array(unityApkCandidateSchema)
+    .describe(
+      "Direct APK file paths grouped by possible Unity role and native ABI directory. Match occurrence_ids to the source inventory for paths and content status.",
+    ),
+  unity_scenes: z
+    .array(unitySceneSchema)
+    .describe(
+      "Inferred scene associations from a unique BuildSettings list and a unique levelN in the same container. Use level.occurrence_id and its optional member_index in the source inventory unity_objects view.",
+    ),
+  unity_assets: z
+    .array(unityApkAssetSchema)
+    .describe(
+      "Verified APK member observations with available UnityFS directories and SerializedFile class counts. Inspect bundle.members by index. Missing observations are unknown.",
+    ),
   bridge_candidates: z.array(
     projectedBridgeCandidateSchema([
       "managed-and-native-content",
@@ -96,14 +111,12 @@ export const projectAndroidInventory = (
   const unavailable = entries.flatMap(({ unavailable }) =>
     unavailable === undefined ? [] : [unavailable],
   );
-  const abiDirectories = new Map<Component, string>();
-  for (const entry of entries) {
-    if (entry.component === undefined) continue;
-    const directory = apkNativeLibraryAbiDirectory(
-      entry.sourcePath ?? entry.path,
+  const { abiDirectories, unityCandidates, unityAssets, unityScenes } =
+    classifyApkMemberPaths(
+      entries,
+      inventory.manifest.root_artifact_id,
+      inventory.complete && inventory.coverage.status === "complete",
     );
-    if (directory !== null) abiDirectories.set(entry.component, directory);
-  }
   const { components, runtimeFamilies } = classify(
     fileComponents,
     abiDirectories,
@@ -122,8 +135,18 @@ export const projectAndroidInventory = (
     ...unresolved,
     ...inventory.limitations,
     ...sourceLimitations,
-    "Manifest, resource, signing, and bytecode semantics require a dedicated Android provider; this projection reports exact inventory paths and hashes only.",
+    "Manifest, Android resource, signing, and bytecode semantics require a dedicated Android provider.",
     "Runtime families are inferred from inventory formats and paths; filename suffixes do not establish valid DEX or JVM class bytes.",
+    ...(unityCandidates.length === 0
+      ? []
+      : [
+          "Unity candidates come from APK member paths alone. They do not verify file contents or establish that Unity runs.",
+        ]),
+    ...(unityAssets.length === 0
+      ? []
+      : [
+          "Check UnityFS layout_status and bundle.directory_status before interpreting members. Object counts describe declarations. Use the source inventory with the unity_objects view for names, sizes and local references. Missing observations and unknown counts do not establish absence.",
+        ]),
     "Bridge candidates are path-based hypotheses, not decoded JNI declarations or observed runtime calls.",
     "A bridge basis is inferred from the native path and is repeated for every managed component.",
     "ZIP inventory cannot see the APK Signing Block, so an empty signing array does not mean the APK is unsigned.",
@@ -151,6 +174,9 @@ export const projectAndroidInventory = (
     components,
     unavailable_components: unavailable,
     runtime_families: runtimeFamilies,
+    unity_candidates: unityCandidates,
+    unity_assets: unityAssets,
+    unity_scenes: unityScenes,
     bridge_candidates: bridgeProjection.candidates,
     bridge_candidate_coverage: bridgeProjection.coverage,
     coverage,

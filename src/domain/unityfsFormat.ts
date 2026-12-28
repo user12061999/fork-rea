@@ -1,5 +1,8 @@
 import { BinaryReader } from "./binaryContainer.js";
 import { decodeUtf8PreservingBomOrNull } from "./strictUtf8.js";
+export const UNITY_TABLE_BYTES = 16 * 1024 * 1024;
+export const UNITY_REPRESENTATION_BYTES = 64 * 1024 * 1024;
+export const UNITY_VERSION_STRING_BYTES = 1024;
 export const UNITYFS_SIGNATURE = Buffer.from("UnityFS\0", "latin1");
 
 export const hasUnityFsHeader = (bytes: Uint8Array): boolean =>
@@ -43,9 +46,11 @@ const unityfsHeaderAligned = (
     enginePatch !== undefined &&
     enginePatch >= 15);
 
-type UnityFsRevision = readonly [major: number, minor: number, patch: number];
+type UnityRevision = readonly [major: number, minor: number, patch: number];
 
-const parseUnityFsRevision = (value: string): UnityFsRevision | undefined => {
+export const parseUnityRevision = (
+  value: string,
+): UnityRevision | undefined => {
   const match = /^([1-9]\d*)\.(\d+)\.(\d+)(?:[abfp]\d+(?:c\d+)?)?$/u.exec(
     value,
   );
@@ -62,7 +67,7 @@ const hasModernUnityFsFlags = ([
   major,
   minor,
   patch,
-]: UnityFsRevision): boolean => {
+]: UnityRevision): boolean => {
   if (major < 2020) return false;
   if (major > 2022) return true;
   const minorThreshold = major === 2022 ? 1 : 3;
@@ -82,7 +87,7 @@ export const unityFsLayoutFlags = (
   readonly dataPadding: boolean | undefined;
   readonly encrypted: boolean | undefined;
 } => {
-  const revision = parseUnityFsRevision(engineVersion);
+  const revision = parseUnityRevision(engineVersion);
   const reusedBit = (flags & UNITYFS_FLAG_PADDING_OR_LEGACY_ENCRYPTION) !== 0;
   const modernBits = (flags & UNITYFS_FLAG_USES_BUNDLE_ENCRYPTION) !== 0;
   if (revision === undefined)
@@ -99,13 +104,12 @@ export const unityFsLayoutFlags = (
   };
 };
 
-const UNITYFS_HEADER_STRING_MAX = 1024;
 const UNITYFS_VERSION_STRINGS_OFFSET = UNITYFS_SIGNATURE.length + 4;
 const UNITYFS_HEADER_TAIL_BYTES = 8 + 4 + 4 + 4;
 
 export const UNITYFS_HEADER_PREFIX_BYTES =
   UNITYFS_VERSION_STRINGS_OFFSET +
-  2 * UNITYFS_HEADER_STRING_MAX +
+  2 * UNITY_VERSION_STRING_BYTES +
   UNITYFS_HEADER_TAIL_BYTES;
 
 export interface UnityFsHeaderFacts {
@@ -156,7 +160,7 @@ export const observeUnityFsHeader = (
     const start = cursor;
     while (
       cursor < bytes.length &&
-      cursor - start < UNITYFS_HEADER_STRING_MAX
+      cursor - start < UNITY_VERSION_STRING_BYTES
     ) {
       if (bytes[cursor] === 0) {
         const value = decodeUtf8PreservingBomOrNull(
@@ -169,10 +173,10 @@ export const observeUnityFsHeader = (
       }
       cursor += 1;
     }
-    if (cursor - start >= UNITYFS_HEADER_STRING_MAX)
+    if (cursor - start >= UNITY_VERSION_STRING_BYTES)
       return {
         state: "malformed",
-        detail: `${label} is not NUL-terminated within ${String(UNITYFS_HEADER_STRING_MAX)} bytes`,
+        detail: `${label} is not NUL-terminated within ${String(UNITY_VERSION_STRING_BYTES)} bytes`,
       };
     return { state: "truncated" };
   };

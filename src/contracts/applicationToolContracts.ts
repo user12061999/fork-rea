@@ -316,7 +316,7 @@ export const APPLICATION_TOOL_CONTRACTS = [
       evidenceEffects,
     ),
     description:
-      "Build a static Android application inventory from the authenticated nested inventory Evidence returned by inspect_artifact for an APK. Returns component paths/hashes, runtime-family hints and path-based bridge hypotheses. Does not decode DEX, execute the APK or establish runtime calls.",
+      "Project APK inventory Evidence from inspect_artifact into component paths and hashes, runtime hints and bridge hypotheses. Match unity_candidates[].occurrence_ids to the source inventory. Check unity_assets for nested UnityFS members and class counts. Use unity_scenes[].level to page unity_objects from the source inventory. Does not decode DEX, execute the APK or verify runtime calls.",
     kind: "application",
     inputSchema: applicationInventoryProjectionInputSchema,
     outputSchema: evidenceResultOf(androidApplicationProjectionResultSchema),

@@ -1,4 +1,8 @@
 import { isAborted } from "../../domain/analysisErrorCore.js";
+import { Budget } from "../../domain/budget.js";
+import { artifactExpansionBudgetBytes } from "../../domain/artifactExpansionBudget.js";
+import { UNITY_REPRESENTATION_BYTES } from "../../domain/unityfsFormat.js";
+import { unityMemberProbe } from "./unityAssetInspection.js";
 import type { AsarHeaderAdmission } from "../../config/asarHeaderAdmission.js";
 import {
   artifactContainerIntegrityDetails,
@@ -88,6 +92,8 @@ const emptyScan = (): {
 type ScanEntries = ReturnType<typeof emptyScan>;
 
 interface ScanContext extends ScanEntries {
+  readonly unityClassBudget: Budget;
+  readonly unityWork: Budget | undefined;
   readonly boundEntries:
     | Map<ArtifactOccurrence, ArtifactInventoryBoundEntry>
     | undefined;
@@ -128,6 +134,7 @@ export const scanReader = async (
   asarHeaderAdmission?: AsarHeaderAdmission,
   acquisitionLimits?: ArtifactInventoryOptions["acquisitionLimits"],
   boundEntries?: Map<ArtifactOccurrence, ArtifactInventoryBoundEntry>,
+  nestedUnityBytes?: number,
 ): Promise<
   ScanEntries & {
     readonly caseCollisionLimitation: string | undefined;
@@ -163,6 +170,11 @@ export const scanReader = async (
       "Artifact inventory maximumEntries must be a nonnegative safe integer",
     );
   const context: ScanContext = {
+    unityClassBudget: new Budget(UNITY_REPRESENTATION_BYTES),
+    unityWork:
+      acquisitionLimits === undefined && reader.format === "apk"
+        ? new Budget(nestedUnityBytes ?? artifactExpansionBudgetBytes(0))
+        : undefined,
     boundEntries,
     acquisitionLimits,
     entriesExamined: 0,
@@ -525,6 +537,12 @@ const digestArtifactEntry = async (
     throw new ArtifactReaderFailure("integrity", "Noncontiguous iNES regions", {
       integrityCheck: "reconstruction",
     });
+  const unity =
+    currentReader === context.reader &&
+    entry.kind === "file" &&
+    (currentReader.format === "apk" || currentReader.format === "unityfs")
+      ? unityMemberProbe(currentReader.format, logicalPath, entry, context)
+      : undefined;
   const digest = await hashReadable(
     await currentReader.open(entry, context.signal),
     context.signal,
@@ -538,6 +556,7 @@ const digestArtifactEntry = async (
       )
         throw new InventoryAcquisitionLimit();
       context.bytesRead += chunk.length;
+      unity?.write(chunk);
       if (reconstruction !== undefined) {
         reconstruction.hash.update(chunk);
         reconstruction.bytes += chunk.length;
@@ -554,6 +573,10 @@ const digestArtifactEntry = async (
       { integrityCheck: "declared-digest" },
     );
   const mismatched = claim !== null && claim.digest !== observed;
+  if (!mismatched && unity !== undefined) {
+    const inspection = await unity.finish(digest.prefix, digest.bytes);
+    if (inspection !== undefined) occurrence.unity_asset = inspection;
+  }
   const sliceHeader =
     entry.kind === "slice"
       ? classifyArtifactHeader(digest, digest.bytes)

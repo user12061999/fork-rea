@@ -13,6 +13,7 @@ import { err, ok, type Result } from "../result.js";
 import { ownedJsonValueSchema } from "../jsonValue.js";
 import { EvidenceIntegrityError } from "../evidenceErrors.js";
 import type { systemdJournalObjectHeaderSchema } from "../formatMetadata/androidAndSystemMetadata.js";
+import type { UnityObjectRecord } from "../unityObjectPage.js";
 
 export const validateAnalysisViewSubject = (
   subject: Evidence["subject"] | undefined,
@@ -49,7 +50,8 @@ export interface AnalysisViewParent {
   readonly parameters?: unknown;
   readonly evidence?: Evidence;
   readonly formatRecordPage?: {
-    readonly items: readonly FormatRecordHeader[];
+    readonly items: readonly (FormatRecordHeader | UnityObjectRecord)[];
+    readonly byte_limited?: boolean;
     readonly total: number;
   };
 }

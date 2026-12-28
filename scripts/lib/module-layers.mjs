@@ -204,6 +204,7 @@ export const ENTRY_FILES = Object.freeze(
         "DesktopApplicationReader.ts",
         "formatRecordHeaderPage.ts",
         "ReleaseExposureReader.ts",
+        "unityObjectPage.ts",
         "inventory/scanCanonical.ts",
         "javascript/JavaScriptArtifactFiles.ts",
         "javascript/JavaScriptArtifactReader.ts",

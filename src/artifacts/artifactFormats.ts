@@ -456,7 +456,7 @@ const NON_ZIP_FORMATS = {
   unityfs: container("unityfs", {
     ...EXTRACTABLE_ROLE_CONTAINER,
     readerLimitation:
-      "UnityFS inventory establishes packaged bytes and metadata; serialized objects, textures, meshes and runtime asset behavior were not decoded.",
+      "UnityFS inventory lists members and supported SerializedFile class counts. Use inspect_analysis_view with unity_objects for object names, sizes and local references where readable. Runtime behavior remains unknown.",
     createReader: (path, options) =>
       new UnityFsArtifactReader(path, sourceOf(options)),
   }),

@@ -28,6 +28,100 @@ checked when a member is opened, including when a cached block suffices, and
 after its stream completes. Closing the reader cancels and joins outstanding
 streams before releasing its descriptor.
 
+## SerializedFile object counts
+
+Run `rea inspect-artifact data.unity3d --detail complete --json` and look for
+`unity_asset` on the inventory occurrences. REA reads the metadata of readable
+files with the serialized node flag (`0x04`) as it hashes them. It keeps the
+original directory entry in `format_metadata`. Sidecar streams such as `.resS`
+can contain raw resource bytes and normally lack this flag.
+
+For SerializedFile formats 17 through 22, the result includes the engine
+version string, numeric target platform, metadata size, data offset, byte
+order and type tree flag. REA checks the type indices and object byte ranges
+before reporting `objects.total` and `objects.by_class`. Each count represents
+rows in this file's object table. Multiple type indices can refer to the same
+class. The numeric `class_id` is preserved and `class_name` is null for IDs
+outside the reader's subset of the [Unity class ID reference](https://docs.unity3d.com/6000.0/Documentation/Manual/ClassIDReference.html).
+
+Check `objects.status` before adding counts. A `counted` total of zero means
+the table declares no objects. An `unknown` result keeps readable metadata
+and reports why counting stopped. An `unresolved` inspection means the
+metadata could not be established. Both leave the member's hash and the
+archive's traversal coverage intact. See [Unity inspection limits](reference/limits-and-recovery.md#unity-inspection-limits).
+
+## Page Unity objects
+
+Start with `rea inspect-artifact game.apk --detail complete --json` and
+save its complete Evidence as `inspection.json`. Find the occurrence with
+`unity_asset.kind` equal to `unityfs-header`. Check the bundle directory and
+choose an entry whose `inspection.objects.status` is `counted`. The APK
+inventory records one level of UnityFS members without creating extra ZIP
+entries or extracting files. It hashes serialized members and lists sidecar
+streams without decoding their contents. For an unavailable directory, read
+`bundle.failure`, `bundle.limitations` and the header's `layout_status`.
+Older Evidence may contain only a header. Inspect the original APK again
+to collect nested metadata.
+
+Save a request like this as `page.json`. Replace both absolute paths, the
+occurrence ID and the example member index with values from your inspection.
+
+```json
+{
+  "source": { "kind": "evidence-file", "path": "/work/inspection.json" },
+  "view": {
+    "kind": "inventory",
+    "collection": "unity_objects",
+    "artifact_path": "/work/game.apk",
+    "occurrence_id": "occ_0000000000000000000000000000000000000000000000000000000000000000",
+    "member_index": 6,
+    "class_ids": [1],
+    "offset": 0,
+    "limit": 64
+  }
+}
+```
+
+Run `rea inspect-analysis-view page.json --json` or use the same request
+with MCP `inspect_analysis_view`. A retained parent or inline complete
+Evidence also works. Select the original `inspect_artifact` or
+`inventory_artifact` parent, even when you found the selector in an
+[Android graph](guides/android/android-analysis.md#check-unity-assets-against-the-bytes).
+For a direct APK SerializedFile or a standalone UnityFS member, choose its
+own occurrence and omit `member_index`. In the standalone case the path is
+the bundle. REA verifies the carrier, occurrence and any nested member
+against the source digests before returning a page.
+
+For a saved Evidence bundle, use the same `evidence-file` source and add
+`source.evidence_id` to select the inspection or inventory record. The CLI
+option `--evidence-bundle` only projects saved facts. It cannot read new
+object pages from the original file. To reuse a page without the carrier,
+save the returned page Evidence.
+
+- Omit both filters to list the entire object table. `class_ids` and
+  `path_ids` intersect before paging. An empty filter array matches no
+  rows. PathIDs are signed decimal strings scoped to one SerializedFile.
+  Use `coverage.next_offset` until it is null, including after a byte-limited
+  page. `index` is the original zero-based table row, independent of filters.
+- Each row keeps its type index, numeric class, optional class name, file
+  byte offset and serialized byte size. Bytes in external streams, archive
+  compression and in-memory costs are separate. A null name is unavailable.
+  An empty string is a recorded empty name. Check `payload_status` for
+  `read`, `unsupported`, `malformed` or `limit`. A successful prefix read
+  establishes only the reported fields.
+- For supported Android player layouts, class 1 gives the GameObject name
+  and its `m_Component` pointers. A `local` link resolves to exactly one
+  table row and class, even outside the page. Query its `path_id` with
+  `path_ids` and remove `class_ids` to check the component's `m_GameObject`
+  pointer back to the original row. MonoBehaviour also reports `m_Script`.
+  Null, missing, ambiguous, invalid and external pointers retain both input
+  IDs without a guessed target. In particular, an external PathID cannot be
+  resolved against the current file.
+- Class 141 reports the ordered `build_scenes` strings. Inventory also keeps
+  the unique scene list on `globalgamemanagers` as `build_settings`.
+  Interpreting a scene's build index as a `levelN` association is an
+  inference. It does not establish which scene or objects ran.
+
 ## Distinguish an empty file from an empty directory
 
 Use the occurrence's `entry_kind` when comparing the inventory with an
@@ -181,5 +275,10 @@ UnityPy 1.24.2 raw member bytes:
 UnityPy-produced repacks additionally verify format 7/8, padded and unpadded
 front tables, end tables, and LZMA directories. They are library-produced, not
 Unity engine executions, and synthetic fixtures alone do not establish real
-Unity version coverage. SerializedFile objects, textures and runtime behavior
-are outside this reader's verification scope.
+Unity version coverage. Synthetic SerializedFile fixtures exercise formats
+17–22, both byte orders, type trees and invalid object ranges. Object-prefix
+tests cover Android player names, signed PathIDs, build scene lists, duplicate
+IDs and local references. The reader recognizes selected Android player
+layouts from Unity 5.5–5.6, 2017–2023 and 6000.x. Table facts remain available
+for other platforms and unknown revisions. Cross-file resolution, detailed
+asset payloads, texture contents and runtime behavior remain unexamined.

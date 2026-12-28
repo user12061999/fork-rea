@@ -7,6 +7,8 @@ import {
 
 it("selects authenticated file and slice facts without reordering or deduplicating occurrences", () => {
   const file: ProjectedInventoryEntry = {
+    parentOccurrenceId: null,
+    occurrenceId: `occ_${"a".repeat(64)}`,
     path: "member",
     kind: "file",
     unavailable: undefined,
@@ -24,6 +26,8 @@ it("selects authenticated file and slice facts without reordering or deduplicati
     path: "member/arm64",
   };
   const unread: ProjectedInventoryEntry = {
+    parentOccurrenceId: null,
+    occurrenceId: `occ_${"b".repeat(64)}`,
     path: "unread",
     kind: "file",
     component: undefined,

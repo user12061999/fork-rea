@@ -8,6 +8,7 @@ import { Worker } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
 
 import { createTestTempFile } from "../../tests/fixtures/temporaryDirectory.js";
+import { buildUnitySerializedFile } from "../../tests/fixtures/unitySerializedFile.js";
 import { classifyArtifactBytesAtPath } from "../../tests/fixtures/artifactClassification.js";
 import { scanCanonicalArtifactInventory } from "../../tests/fixtures/artifactInventory.js";
 import {
@@ -52,6 +53,41 @@ const expectLzmaMemberContents = (bytes: Buffer) =>
       );
     }
   });
+
+it("counts objects across UnityFS blocks only for serialized entries and keeps their directory metadata", async () => {
+  const data = buildUnitySerializedFile({
+    objects: Array.from({ length: 540 }, () => 0),
+  });
+  const bytes = buildUnityFs(
+    [
+      { path: "CAB-catalog", flags: 4, data },
+      { path: "catalog.resS", data },
+    ],
+    { blockSize: 8192 },
+  );
+  const path = await createTestTempFile(
+    "rea-unity-serialized-",
+    "data.unity3d",
+    bytes,
+  );
+  const inventory = await scanCanonicalArtifactInventory(path);
+  const [serialized, sidecar] = inventory.occurrences.filter(
+    (entry) => entry.logical_path !== ".",
+  );
+  expect(serialized).toMatchObject({
+    format_metadata: { kind: "unityfs-entry", flags: 4, index: 0 },
+    unity_asset: {
+      kind: "serialized-file",
+      objects: {
+        status: "counted",
+        total: 540,
+        by_class: [{ class_id: 28, count: 540 }],
+      },
+    },
+  });
+  expect(sidecar?.artifact_id).toBe(serialized?.artifact_id);
+  expect(sidecar).not.toHaveProperty("unity_asset");
+});
 
 describe("UnityFsArtifactReader", () => {
   it("preserves a directory node as a directory rather than declaring encryption", async () => {

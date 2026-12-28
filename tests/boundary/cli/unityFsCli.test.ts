@@ -12,6 +12,7 @@ import { artifactInspectionResultSchema } from "../../../src/domain/artifactInsp
 import { artifactExtractionResultSchema } from "../../../src/domain/artifactGraph.js";
 import { createTestTempDirectory } from "../../fixtures/temporaryDirectory.js";
 import { buildUnityFs } from "../../fixtures/unityfs.js";
+import { buildUnitySerializedFile } from "../../fixtures/unitySerializedFile.js";
 import { cliTest } from "../../support/cli/cliFixture.js";
 
 cliTest.for([
@@ -154,7 +155,7 @@ cliTest(
   async ({ cli, onTestFinished }) => {
     const root = await createTestTempDirectory("rea-unity-cli-");
     const path = join(root, "bundle");
-    const payload = Buffer.from("serialized bytes");
+    const payload = buildUnitySerializedFile({ version: 21, tree: true });
     await writeFile(
       path,
       buildUnityFs([{ path: "data..bin", data: payload, flags: 4 }]),
@@ -172,6 +173,11 @@ cliTest(
         logical_path: "data..bin",
         source_location: null,
         hash_status: "verified",
+        unity_asset: expect.objectContaining({
+          kind: "serialized-file",
+          format_version: 21,
+          objects: expect.objectContaining({ status: "counted", total: 4 }),
+        }),
         format_metadata: {
           kind: "unityfs-entry",
           index: 0,
@@ -314,7 +320,7 @@ cliTest(
   async ({ cli }) => {
     const root = await createTestTempDirectory("rea-unity-mcp-");
     const path = join(root, "bundle");
-    const payload = Buffer.from("serialized bytes");
+    const payload = buildUnitySerializedFile();
     const inspectThroughCli = async () => {
       const cliRun = await cli.run({
         arguments: ["inspect-artifact", path, "--json"],
@@ -334,7 +340,10 @@ cliTest(
     let outputRoot: string | undefined;
     try {
       const call = await cli.sharedMcpCall!();
-      await writeFile(path, buildUnityFs([{ path: "CAB", data: payload }]));
+      await writeFile(
+        path,
+        buildUnityFs([{ path: "CAB", data: payload, flags: 4 }]),
+      );
       expect((await call("open_binary", { path })).isError).not.toBe(true);
       const reply = await call("inspect_artifact", {});
       const inspection = evidenceResult(reply, artifactInspectionResultSchema);
@@ -344,6 +353,11 @@ cliTest(
           logical_path: "CAB",
           hash_status: "verified",
           source_location: null,
+          unity_asset: expect.objectContaining({
+            kind: "serialized-file",
+            format_version: 22,
+            objects: expect.objectContaining({ status: "counted", total: 4 }),
+          }),
         }),
       );
       const cliFacts = await inspectThroughCli();

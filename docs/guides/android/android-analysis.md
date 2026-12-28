@@ -743,6 +743,33 @@ An entry stored as `./lib/arm64-v8a/libsample.so` retains the leading
 `./` in `source_path` and reports null. The logical path drops the prefix,
 so splitting the graph path would assign the same ABI directory to both.
 
+Use `unity_candidates` to find APK files worth checking for Unity content.
+Each group lists a possible `role` and the matching `occurrence_ids`. Look up
+each ID in the source inventory's `occurrences` to see the logical path,
+original spelling and content status. Two entries that normalize to the same
+path retain separate IDs. Only files in the APK itself qualify. Files inside
+embedded archives are excluded.
+
+| APK path                                                                           | Candidate role               |
+| ---------------------------------------------------------------------------------- | ---------------------------- |
+| `lib/<abi>/libunity.so`                                                            | `unity-player`               |
+| `lib/<abi>/libil2cpp.so`                                                           | `il2cpp-runtime`             |
+| `lib/<abi>/libmonobdwgc-2.0.so` or `lib/<abi>/libmono.so`                          | `mono-runtime`               |
+| `assets/bin/Data/Managed/Metadata/global-metadata.dat`                             | `il2cpp-metadata`            |
+| DLLs directly under `assets/bin/Data/Managed/` with a `.dll` suffix                | `managed-assembly-candidate` |
+| `assets/bin/Data/level` followed by digits                                         | `scene-candidate`            |
+| `globalgamemanagers` or `*.assets` directly under `assets/bin/Data/`               | `serialized-file-candidate`  |
+| `unity default resources` or `unity_builtin_extra` in `assets/bin/Data/Resources/` | `serialized-file-candidate`  |
+| `*.bundle` or `*.unity3d` anywhere under `assets/`                                 | `bundle-candidate`           |
+
+Matching uses case-sensitive logical paths. Native groups also use the stored
+`abi_directory` described above. For example, `./lib/arm64-v8a/libunity.so`
+produces a `unity-player` candidate with `abi_directory: null`. A matching path
+can appear even when the file is encrypted or its content node is on another
+inventory page. These hints cannot confirm file contents or runtime behavior.
+A bundle alone leaves `unity` out of `runtime_families`. With partial coverage,
+an empty candidate list leaves the presence of other matches unknown.
+
 File and slice occurrences supply component endpoints. Directory trees and
 symlinks retain their identities in
 the source inventory without being classified as code files.
@@ -777,6 +804,44 @@ deterministic prefix within a 2 MiB UTF-8 JSON budget. If candidates are omitted
 coverage is `partial` while component arrays still include every component
 from the supplied inventory pages. A path pair does not establish that a
 managed declaration names, loads, or calls the native library.
+
+### Check Unity assets against the bytes
+
+Read `unity_assets` in the Android graph. Each entry pairs an `occurrence_id`
+and logical `path` with the `inspection` recorded as `unity_asset` on that
+inventory occurrence. Keep each version with its file. A Unity player and
+the resources shipped with it can declare different revisions.
+
+| Inspection kind   | What it establishes                                                                                                                                                                             |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unityfs-header`  | The header identifies a UnityFS bundle and reports its format, player and engine versions, declared size, flags and layout status. This works even for a renamed file.                          |
+| `serialized-file` | A scene or data file has readable SerializedFile metadata. Use `objects.by_class` when `objects.status` is `counted`. An `unknown` status includes the reason and leaves the total unspecified. |
+| `unresolved`      | The attempted inspection could not establish the expected header or metadata. Check `reason` and `detail`. A missing UnityFS signature leaves other bundle formats possible.                    |
+
+The graph uses the supplied Evidence only. Encrypted entries, missing nodes,
+and inventories created before asset inspection may have path candidates
+without an inspection. Supply all inventory pages or run `inspect-artifact`
+again on the original APK. For a UnityFS bundle such as
+`assets/bin/Data/data.unity3d`, look in `inspection.bundle.members`. The
+index distinguishes duplicate names. Each row gives the path, declared size,
+flags and offset in the decoded bundle stream. Serialized members with
+readable content also carry a SHA-256 and inspection. A complete directory
+can include an unreadable member. Check each member's result independently.
+
+`unity_scenes` reports inferred associations. A row pairs the observed
+`BuildSettings` scene string at zero-based index N with a unique `levelN`
+file in the same directory listing. The settings and level selectors identify
+the source occurrences and any nested member indices. For example, a scene
+at index 0 can match `level0`. A duplicate level name, incomplete listing,
+unknown object table or missing settings leaves the association unresolved.
+An empty list does not prove that there are no scenes. A GameObject in a
+shared asset file does not by itself establish membership in the scene.
+
+To inspect one scene, use its `level` selector with the original inventory
+or inspection Evidence in the [Unity object view](../../unityfs.md#page-unity-objects).
+Choose `class_ids: [1]` for GameObjects and follow local component references
+in the same file. The projection never opens an APK. The object view requires
+the caller to name the APK again so REA can verify its bytes.
 
 ## Resource and lifecycle limits
 

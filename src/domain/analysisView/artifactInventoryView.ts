@@ -20,6 +20,8 @@ import {
   artifactFormatMetadataSchema,
   type ArtifactFormatMetadata,
 } from "../artifactFormatMetadata.js";
+import { unityObjectRecordSchema } from "../unityObjectPage.js";
+import { unityPathIdSchema } from "../unityAsset.js";
 import { prefixedDigestSchema } from "../digests.js";
 import { absoluteLocalPathStringSchema } from "../localPath.js";
 import type { ArtifactOccurrence } from "../artifactGraph.js";
@@ -70,6 +72,35 @@ const page = {
   limit: z.number().int().positive().default(64),
 };
 
+const filePage = {
+  ...page,
+  artifact_path: absoluteLocalPathStringSchema.describe(
+    "Absolute local path of the inventoried root file to re-read for this page. Its digest must match. Evidence never selects the file.",
+  ),
+};
+const unityView = z.strictObject({
+  ...filePage,
+  collection: z
+    .literal("unity_objects")
+    .describe(
+      "Page one counted SerializedFile by object-table order. Select the APK or standalone bundle occurrence and, only for a bundle inside an APK, the nested member index.",
+    ),
+  occurrence_id: prefixedDigestSchema("occ"),
+  member_index: z.uint32().optional(),
+  class_ids: z
+    .array(z.int32())
+    .optional()
+    .describe(
+      "Unity class IDs, e.g. [1] for GameObjects. An empty list matches nothing.",
+    ),
+  path_ids: z
+    .array(unityPathIdSchema)
+    .optional()
+    .describe(
+      "Exact signed decimal PathIDs within the file. Applied together with class_ids before paging.",
+    ),
+});
+
 export const artifactInventoryViewRequestSchema = z.discriminatedUnion(
   "collection",
   [
@@ -114,18 +145,14 @@ export const artifactInventoryViewRequestSchema = z.discriminatedUnion(
       ...page,
       collection: z.enum(["edges", "integrity_contradictions"]),
     }),
+    unityView,
     z.strictObject({
-      ...page,
+      ...filePage,
       collection: z
         .literal("format_record_headers")
         .describe(
           "Per-record headers of the root artifact past its inline window (systemd journal object headers).",
         ),
-      // Its own name: other views' `path` is a semantic selector, such as a
-      // devicetree node, that a caller-path rewrite must never touch.
-      artifact_path: absoluteLocalPathStringSchema.describe(
-        "Absolute local path of the inventoried root file to re-read for this page; it must still match the inventory's root digest. Evidence never selects the file.",
-      ),
     }),
   ],
 );
@@ -143,6 +170,7 @@ export const artifactInventoryItemsSchema = z.array(
     artifactEdgeSchema,
     integrityContradictionSchema,
     systemdJournalObjectHeaderSchema,
+    unityObjectRecordSchema,
   ]),
 );
 
@@ -155,6 +183,95 @@ const FORMAT_RECORD_HEADER_TOTALS: Readonly<
 
 const INVENTORY_SOURCE_REQUIRED =
   "Inventory views require inventory_artifact or inspect_artifact Evidence.";
+
+export interface UnityObjectSource {
+  readonly format: "apk" | "unityfs";
+  readonly rootArtifactId: string;
+  readonly rootSha256: string;
+  readonly path: string;
+  readonly occurrenceId: string;
+  readonly sha256: string;
+  readonly objectCount: number;
+  readonly nested: { index: number; path: string; sha256: string } | undefined;
+  readonly expandedBytes: number | undefined;
+  readonly zipMembers: number | undefined;
+}
+
+export const unityObjectPageSource = (
+  parent: AnalysisViewParent,
+  view: z.output<typeof unityView>,
+): Result<UnityObjectSource, AnalysisError> => {
+  if (
+    parent.operation !== "inventory_artifact" &&
+    parent.operation !== "inspect_artifact"
+  )
+    return invalidInventorySource(INVENTORY_SOURCE_REQUIRED);
+  const parsed = parseSource(parent);
+  if (!parsed.ok) return parsed;
+  const { inventory } = parsed.value;
+  const { manifest } = inventory;
+  const format = manifest.root_format;
+  if (format !== "apk" && format !== "unityfs")
+    return invalidAnalysisView(
+      "Unity object pages need APK or UnityFS inventory Evidence.",
+      "collection",
+    );
+  const occurrence = inventory.occurrences.find(
+    (row) => row.occurrence_id === view.occurrence_id,
+  );
+  const node = inventory.nodes.find(
+    (row) => row.artifact_id === occurrence?.artifact_id,
+  );
+  if (
+    occurrence?.hash_status !== "verified" ||
+    occurrence.entry_kind !== "file" ||
+    node === undefined ||
+    occurrence.unity_asset === undefined
+  )
+    return invalidAnalysisView(
+      "Choose a verified file occurrence with unity_asset metadata from the inventory.",
+      "occurrence_id",
+    );
+  let file = occurrence.unity_asset;
+  let nested: UnityObjectSource["nested"];
+  if (file.kind === "unityfs-header") {
+    const member = file.bundle?.members.find(
+      (m) => m.index === view.member_index,
+    );
+    if (
+      format !== "apk" ||
+      member?.sha256 === undefined ||
+      member.inspection === undefined
+    )
+      return invalidAnalysisView(
+        "Select the index of a readable serialized member from unity_asset.bundle.members.",
+        "member_index",
+      );
+    file = member.inspection;
+    nested = { index: member.index, path: member.path, sha256: member.sha256 };
+  } else if (view.member_index !== undefined)
+    return invalidAnalysisView(
+      "Omit member_index when the occurrence itself is a SerializedFile.",
+      "member_index",
+    );
+  if (file.kind !== "serialized-file" || file.objects.status !== "counted")
+    return invalidAnalysisView(
+      "Select a SerializedFile with counted objects. Inspect unresolved or unknown metadata for the failure reason.",
+      nested === undefined ? "occurrence_id" : "member_index",
+    );
+  return ok({
+    format,
+    rootArtifactId: manifest.root_artifact_id,
+    rootSha256: manifest.root_sha256,
+    path: occurrence.logical_path,
+    occurrenceId: occurrence.occurrence_id,
+    sha256: node.sha256,
+    objectCount: file.objects.total,
+    nested,
+    expandedBytes: inventory.effectiveLimits?.expanded_bytes,
+    zipMembers: inventory.effectiveLimits?.zip?.member_count,
+  });
+};
 
 export interface FormatRecordPageSource {
   readonly format: string;
@@ -499,12 +616,34 @@ export const projectArtifactInventoryView = (
       },
       { rows: page.rows, total: matchingTotal },
     );
-  if (view.collection === "format_record_headers") {
+  if (
+    view.collection === "format_record_headers" ||
+    view.collection === "unity_objects"
+  ) {
     const page = parent.formatRecordPage;
     if (page === undefined)
       return invalidAnalysisView(
-        "format_record_headers pages are read from the inventoried root file; this source cannot reopen it.",
+        view.collection +
+          " pages require the inventoried root file. This source cannot reopen it. Use an evidence-file source with the parent evidence_id and provide the root in view.artifact_path.",
       );
+    if (view.collection === "unity_objects") {
+      const selected = selectByteBoundedViewRows(
+        page.items,
+        { offset: 0, limit: view.limit },
+        { project: (row) => row, matches: undefined },
+        byteBoundedItemsPageOwner(
+          parent.evidenceId,
+          view.collection,
+          pageContext,
+        ),
+      );
+      if (!selected.ok) return selected;
+      return inventoryPage({
+        rows: selected.value.rows,
+        total: page.total,
+        byte_limited: page.byte_limited === true || selected.value.byte_limited,
+      });
+    }
     return inventoryPage({ rows: [...page.items], total: page.total });
   }
   const owner = byteBoundedItemsPageOwner(

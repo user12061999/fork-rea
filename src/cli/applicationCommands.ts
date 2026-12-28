@@ -100,7 +100,7 @@ export const registerApplicationCommands = (
     logger,
     operation: "project_android_application_graph",
     description:
-      "Project authenticated APK inventory Evidence into an Android application graph",
+      "Project APK inventory Evidence into an Android application graph with Unity path candidates, nested bundle members, inferred scenes and class counts",
     loadWorkflow: async () =>
       (await import("../application/InventoryProjectionEvidence.js"))
         .projectAndroidApplicationEvidence,

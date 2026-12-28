@@ -10,6 +10,17 @@ import {
 } from "@zip.js/zip.js";
 import { describe, expect, it } from "vitest";
 
+import { writeOrderedZip } from "../../../fixtures/artifactEntryOrder.js";
+import { buildUnityFs } from "../../../fixtures/unityfs.js";
+import {
+  buildUnitySerializedFile,
+  unityString,
+  unitySceneFixture,
+} from "../../../fixtures/unitySerializedFile.js";
+import {
+  historicalInventoryEvidence,
+  occurrenceAt,
+} from "../../../fixtures/artifactEvidence.js";
 import { createTestTempDirectory } from "../../../fixtures/temporaryDirectory.js";
 import { minimalElfImage } from "../../../fixtures/nativeHeaders.js";
 import {
@@ -225,6 +236,395 @@ describe("Android application projection", () => {
   });
 });
 
+describe("Unity APK asset inspection", () => {
+  it("binds a unique scene to BuildSettings by index within each container and leaves duplicates unresolved", async () => {
+    const settings = buildUnitySerializedFile({
+      types: [141],
+      objects: [0],
+      payloads: [
+        Buffer.concat([
+          Buffer.from([2, 0, 0, 0]),
+          unityString("Assets/Start.unity"),
+          unityString("Assets/Play.unity"),
+        ]),
+      ],
+    });
+    const scene = unitySceneFixture();
+    const apk = await writeApplicationZip("rea-scene-match-", "Scenes.apk", [
+      { path: "assets/bin/Data/globalgamemanagers", content: settings },
+      { path: "assets/bin/Data/level0", content: scene },
+      { path: "assets/bin/Data/level2", content: scene },
+      {
+        path: "assets/packed",
+        content: buildUnityFs([
+          { path: "globalgamemanagers", flags: 4, data: settings },
+          { path: "level0", flags: 4, data: scene },
+          { path: "level0", flags: 4, data: scene },
+          { path: "level1", flags: 4, data: scene },
+        ]),
+      },
+      {
+        path: "assets/unrelated",
+        content: buildUnityFs([{ path: "level1", flags: 4, data: scene }]),
+      },
+    ]);
+    const inventory = await inventoryApplicationPackage(apk);
+    const graph = androidApplicationProjectionResultSchema.parse(
+      requireSuccessfulProjection(
+        projectAndroidApplicationEvidence({ inventory_evidence: [inventory] }),
+      ).normalized_result,
+    );
+    const id = (path: string) =>
+      graph.unity_assets.find((a) => a.path === path)!.occurrence_id;
+    const bundle = id("assets/packed");
+    expect(graph.unity_scenes).toEqual([
+      {
+        basis: "build-settings-index-and-level-name",
+        build_index: 0,
+        scene_path: "Assets/Start.unity",
+        game_object_count: 1,
+        settings: {
+          occurrence_id: id("assets/bin/Data/globalgamemanagers"),
+          object_index: 0,
+          path_id: "1",
+        },
+        level: { occurrence_id: id("assets/bin/Data/level0") },
+      },
+      {
+        basis: "build-settings-index-and-level-name",
+        build_index: 1,
+        scene_path: "Assets/Play.unity",
+        game_object_count: 1,
+        settings: {
+          occurrence_id: bundle,
+          member_index: 0,
+          object_index: 0,
+          path_id: "1",
+        },
+        level: { occurrence_id: bundle, member_index: 3 },
+      },
+    ]);
+  });
+
+  it.each([false, true])(
+    "reads serialized nodes by index and preserves partial failures (footer %s)",
+    async (blocksInfoAtEnd) => {
+      const scene = buildUnitySerializedFile();
+      const bundle = buildUnityFs(
+        [
+          { path: "level0", data: scene, flags: 4 },
+          { path: "level0", data: "broken", flags: 4 },
+          { path: "CAB.resS", data: scene },
+          { path: "folder", data: "", flags: 5 },
+        ],
+        { blocksInfoAtEnd, blockSize: 37, blockCompression: 2 },
+      );
+      const apk = await writeApplicationZip("rea-unity-nested-", "Nested.apk", [
+        { path: "assets/renamed", content: bundle },
+        {
+          path: "assets/damaged.bundle",
+          content: buildUnityFs([], { declaredNodeCount: 2 }),
+        },
+        {
+          path: "assets/unsupported.bundle",
+          content: buildUnityFs([{ path: "CAB", flags: 4, data: scene }], {
+            blockCompression: 4,
+          }),
+        },
+      ]);
+      const inventory = await inventoryApplicationPackage(apk);
+      const facts = artifactInventoryResultSchema.parse(
+        inventory.normalized_result,
+      );
+      const result = requireSuccessfulProjection(
+        projectAndroidApplicationEvidence({ inventory_evidence: [inventory] }),
+      );
+      const graph = androidApplicationProjectionResultSchema.parse(
+        result.normalized_result,
+      );
+      expect(facts.occurrences).toHaveLength(4);
+      const inspection = (name: string) =>
+        graph.unity_assets.find((a) => a.path === "assets/" + name)?.inspection;
+      expect(inspection("renamed")).toMatchObject({
+        kind: "unityfs-header",
+        bundle: {
+          directory_status: "complete",
+          node_count: 4,
+          members: [
+            {
+              index: 0,
+              path: "level0",
+              size: scene.length,
+              flags: 4,
+              offset: 0,
+              sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+              inspection: {
+                kind: "serialized-file",
+                objects: { status: "counted", total: 4 },
+              },
+            },
+            {
+              index: 1,
+              path: "level0",
+              size: 6,
+              flags: 4,
+              offset: scene.length,
+              inspection: { kind: "unresolved", reason: "truncated" },
+            },
+            { index: 2, path: "CAB.resS", size: scene.length, flags: 0 },
+            { index: 3, path: "folder", size: 0, flags: 5 },
+          ],
+        },
+      });
+      expect(inspection("damaged.bundle")).toMatchObject({
+        kind: "unityfs-header",
+        bundle: {
+          directory_status: "unknown",
+          failure: { reason: "malformed" },
+          members: [],
+        },
+      });
+      expect(inspection("unsupported.bundle")).toMatchObject({
+        kind: "unityfs-header",
+        bundle: {
+          directory_status: "complete",
+          members: [
+            {
+              index: 0,
+              inspection: { kind: "unresolved", reason: "unsupported" },
+            },
+          ],
+        },
+      });
+    },
+  );
+
+  it("separates observations by occurrence, even for duplicate APK paths and renamed bundles", async () => {
+    const bundle = buildUnityFs([{ path: "CAB-1", data: "opaque" }]);
+    const scene = "assets/bin/Data/level0";
+    const resources = "assets/bin/Data/Resources/unity default resources";
+    const path = await writeApplicationZip("rea-unity-inspect-", "Unity.apk", [
+      { path: "assets/maps.bundle", content: "not a bundle" },
+      { path: "assets/renamed", content: bundle },
+      { path: "assets/truncated.bundle", content: bundle.subarray(0, 52) },
+      { path: resources, content: buildUnitySerializedFile({ objects: [] }) },
+      {
+        path: "./" + scene,
+        content: buildUnitySerializedFile({ objects: [0, 10] }),
+      },
+      { path: scene, content: buildUnitySerializedFile() },
+      { path: "assets/unrelated.txt", content: "data" },
+    ]);
+    const inventory = await inventoryApplicationPackage(path);
+    const facts = artifactInventoryResultSchema.parse(
+      inventory.normalized_result,
+    );
+    const result = requireSuccessfulProjection(
+      projectAndroidApplicationEvidence({ inventory_evidence: [inventory] }),
+    );
+    const graph = androidApplicationProjectionResultSchema.parse(
+      result.normalized_result,
+    );
+    expect(graph.runtime_families).toEqual([]);
+    expect(graph.unity_assets).toMatchObject([
+      {
+        path: resources,
+        inspection: {
+          kind: "serialized-file",
+          objects: { status: "counted", total: 0, by_class: [] },
+        },
+      },
+      {
+        path: scene,
+        inspection: {
+          kind: "serialized-file",
+          engine_version: "2021.3.32f1",
+          objects: { status: "unknown", reason: "malformed" },
+        },
+      },
+      {
+        path: scene,
+        inspection: {
+          kind: "serialized-file",
+          format_version: 22,
+          engine_version: "2021.3.32f1",
+          target_platform: 13,
+          objects: {
+            status: "counted",
+            total: 4,
+            by_class: [
+              { class_id: 28, class_name: "Texture2D", count: 2 },
+              { class_id: 114, class_name: "MonoBehaviour", count: 1 },
+              { class_id: 987654, class_name: null, count: 1 },
+            ],
+          },
+        },
+      },
+      {
+        path: "assets/maps.bundle",
+        inspection: { kind: "unresolved", reason: "unrecognized" },
+      },
+      {
+        path: "assets/renamed",
+        inspection: {
+          kind: "unityfs-header",
+          format_version: 8,
+          engine_version: "2021.3.32f1c1",
+          declared_size: bundle.length,
+        },
+      },
+      {
+        path: "assets/truncated.bundle",
+        inspection: { kind: "unresolved", reason: "truncated" },
+      },
+    ]);
+    expect(graph.unity_assets).toEqual(
+      facts.occurrences.flatMap(
+        ({ occurrence_id, logical_path, unity_asset }) =>
+          unity_asset === undefined
+            ? []
+            : [{ occurrence_id, path: logical_path, inspection: unity_asset }],
+      ),
+    );
+    expect(
+      graph.unity_candidates.find((group) => group.role === "bundle-candidate")
+        ?.occurrence_ids,
+    ).toHaveLength(2);
+    expect(result.evidence_links).toEqual([inventory.evidence_id]);
+  });
+});
+
+describe("Unity APK path candidates", () => {
+  it("groups direct Unity candidates by role and stored ABI without losing duplicate occurrences", async () => {
+    const root = await createTestTempDirectory("rea-android-unity-");
+    const path = join(root, "Unity.apk");
+    const expected = [
+      {
+        role: "bundle-candidate",
+        paths: ["assets/aa/Android/maps.bundle", "assets/legacy.unity3d"],
+      },
+      {
+        role: "managed-assembly-candidate",
+        paths: ["assets/bin/Data/Managed/Assembly-CSharp.dll"],
+      },
+      {
+        role: "il2cpp-metadata",
+        paths: ["assets/bin/Data/Managed/Metadata/global-metadata.dat"],
+      },
+      {
+        role: "serialized-file-candidate",
+        paths: [
+          "assets/bin/Data/globalgamemanagers",
+          "assets/bin/Data/sharedassets0.assets",
+        ],
+      },
+      {
+        role: "scene-candidate",
+        paths: ["./assets/bin/Data/level0", "assets/bin/Data/level0"],
+      },
+      {
+        role: "il2cpp-runtime",
+        abi_directory: "arm64-v8a",
+        paths: ["lib/arm64-v8a/libil2cpp.so"],
+      },
+      {
+        role: "unity-player",
+        abi_directory: "arm64-v8a",
+        paths: ["lib/arm64-v8a/libunity.so"],
+      },
+      {
+        role: "unity-player",
+        abi_directory: null,
+        paths: ["./lib/arm64-v8a/libunity.so"],
+      },
+      {
+        role: "il2cpp-runtime",
+        abi_directory: "x86",
+        paths: ["lib/x86/libil2cpp.so"],
+      },
+      {
+        role: "mono-runtime",
+        abi_directory: "x86",
+        paths: ["lib/x86/libmono.so", "lib/x86/libmonobdwgc-2.0.so"],
+      },
+    ];
+    await writeOrderedZip(path, [
+      "AndroidManifest.xml",
+      "lib/arm64-v8a/",
+      "assets/bin/",
+      "assets/bin/Data/",
+      ...expected.flatMap(({ paths }) => paths),
+      "assets/Managed/Assembly-CSharp.dll",
+      "assets/bin/Data/level0.resS",
+      "assets/bin/Data/level1/",
+      "assets/backup/libunity.so",
+      "lib/x86/nested/libil2cpp.so",
+      "outside.bundle",
+    ]);
+    const inventory = await inventoryApplicationPackage(path);
+    const facts = artifactInventoryResultSchema.parse(
+      inventory.normalized_result,
+    );
+    const projection = androidApplicationProjectionResultSchema.parse(
+      requireSuccessfulProjection(
+        projectAndroidApplicationEvidence({ inventory_evidence: [inventory] }),
+      ).normalized_result,
+    );
+    const paths = new Map(
+      facts.occurrences.map((item) => [
+        item.occurrence_id,
+        item.source_path ?? item.logical_path,
+      ]),
+    );
+    expect(
+      projection.unity_candidates.map(({ occurrence_ids, ...group }) => ({
+        ...group,
+        paths: occurrence_ids.map((id) => paths.get(id)),
+      })),
+    ).toEqual(expected);
+  });
+
+  it("excludes nested members and keeps a bundle-only hint independent of runtime", async () => {
+    const path = await writeApplicationZip(
+      "rea-android-bundle-",
+      "Bundle.apk",
+      [
+        { path: "AndroidManifest.xml", content: "manifest" },
+        { path: "assets/maps.bundle", content: "bundle" },
+        { path: "assets/inner.asar", content: "container" },
+        { path: "assets/other.bundle", content: "nested" },
+      ],
+    );
+    const source = await inventoryApplicationPackage(path);
+    const parent = occurrenceAt(source, "assets/inner.asar");
+    const inventory = historicalInventoryEvidence(source, (item) =>
+      item.logical_path === "assets/other.bundle"
+        ? { ...item, parent_occurrence_id: parent.occurrence_id }
+        : item,
+    );
+    const projection = androidApplicationProjectionResultSchema.parse(
+      requireSuccessfulProjection(
+        projectAndroidApplicationEvidence({ inventory_evidence: [inventory] }),
+      ).normalized_result,
+    );
+    expect(projection.runtime_families).toEqual([]);
+    expect(projection.unity_assets).toMatchObject([
+      {
+        path: "assets/maps.bundle",
+        inspection: { kind: "unresolved", reason: "unrecognized" },
+      },
+    ]);
+    expect(projection.unity_candidates).toEqual([
+      {
+        role: "bundle-candidate",
+        occurrence_ids: [
+          occurrenceAt(source, "assets/maps.bundle").occurrence_id,
+        ],
+      },
+    ]);
+  });
+});
+
 it("preserves the selected inventory subject through application projection", async () => {
   const path = await writeApplicationZip(
     "rea-android-subject-",
@@ -289,7 +689,7 @@ it("projects APK v1 metadata candidates at any META-INF depth", async () => {
     });
   }
   expect(projection.limitations).toContain(
-    "Manifest, resource, signing, and bytecode semantics require a dedicated Android provider; this projection reports exact inventory paths and hashes only.",
+    "Manifest, Android resource, signing, and bytecode semantics require a dedicated Android provider.",
   );
 });
 
@@ -325,7 +725,7 @@ it("retains encrypted native library paths as unknown component evidence", async
   const path = join(root, "Encrypted.apk");
   const writer = new ZipWriter(new Uint8ArrayWriter());
   await writer.add(
-    "lib/arm64-v8a/libentry.so",
+    "lib/arm64-v8a/libunity.so",
     new TextReader("encrypted native library"),
     { password: "fixture-only" },
   );
@@ -339,12 +739,23 @@ it("retains encrypted native library paths as unknown component evidence", async
 
   expect(projection.unavailable_components).toContainEqual(
     expect.objectContaining({
-      path: "lib/arm64-v8a/libentry.so",
+      path: "lib/arm64-v8a/libunity.so",
       artifact_id: null,
       sha256: null,
       encrypted: true,
     }),
   );
+  expect(projection.components.native_libraries).toEqual([]);
+  expect(projection.runtime_families).toEqual([]);
+  expect(projection.unity_candidates).toEqual([
+    {
+      role: "unity-player",
+      abi_directory: "arm64-v8a",
+      occurrence_ids: [
+        occurrenceAt(inventory, "lib/arm64-v8a/libunity.so").occurrence_id,
+      ],
+    },
+  ]);
   expect(projection.coverage).toMatchObject({
     status: "partial",
     inventory_complete: true,

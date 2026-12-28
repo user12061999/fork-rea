@@ -1,9 +1,9 @@
 import type { AnalysisPartialObservation } from "../domain/analysisErrorBase.js";
 import {
   ArtifactReaderFailure,
-  ArtifactResourceScope,
-  type ArtifactResourceOwner,
+  type ArtifactResourceScope,
 } from "../resources/index.js";
+import { readWithPageResources } from "./recordPageResources.js";
 import { SystemdJournalArtifactReader } from "./SystemdJournalArtifactReader.js";
 import type { FormatRecordHeader } from "../domain/analysisView/analysisViewParent.js";
 
@@ -32,42 +32,18 @@ export const readFormatRecordHeaderPage = async (
     objectHeaderStart: request.start,
     pageSha256: request.sha256,
   });
-  const resources = request.resources ?? new ArtifactResourceScope();
-  return resources.run(async () => {
-    const owner: ArtifactResourceOwner = {
-      kind: "reader",
-      resource: request.path,
-      reader,
-    };
-    let outcome:
-      | {
-          readonly kind: "completed";
-          readonly value: readonly FormatRecordHeader[];
-        }
-      | { readonly kind: "failed"; readonly cause: unknown };
-    try {
+  return readWithPageResources(
+    request.resources,
+    async (owners) => {
+      owners.push({ kind: "reader", resource: request.path, reader });
       for await (const _entry of reader.entries(request.signal)) {
-        // Windowed formats declare no members; traversal builds the window.
+        continue;
       }
       const metadata = reader.formatMetadata?.();
-      outcome = {
-        kind: "completed",
-        value:
-          metadata?.kind === "systemd-journal"
-            ? metadata.object_headers.slice(0, Math.max(0, request.limit))
-            : [],
-      };
-    } catch (cause: unknown) {
-      outcome = { kind: "failed", cause };
-    }
-    const closed = await resources.release(owner);
-    if (closed.kind === "failed")
-      throw resources.cleanupFailure(
-        outcome.kind === "completed" ? { kind: "completed" } : outcome,
-        [closed],
-        outcome.kind === "completed" ? observe?.(outcome.value) : undefined,
-      );
-    if (outcome.kind === "failed") throw outcome.cause;
-    return outcome.value;
-  });
+      return metadata?.kind === "systemd-journal"
+        ? metadata.object_headers.slice(0, Math.max(0, request.limit))
+        : [];
+    },
+    observe,
+  );
 };

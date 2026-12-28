@@ -1282,7 +1282,13 @@ Unrecognized bytes keep kind `unknown`. Optional `order_by`, with `field`
 and ties keep inventory order. The container's own `.` row has a size, so add
 `path_globs: ["**"]` to rank only its entries.
 These selectors do not reopen the artifact or resolve filesystem paths.
-The exception is `format_record_headers`, which pages the per-record headers a
+Two inventory collections require a caller-selected file. The
+[Unity object view](../unityfs.md#page-unity-objects), `unity_objects`,
+re-reads a verified SerializedFile inside an APK or UnityFS bundle. The
+caller supplies the root's absolute `artifact_path`, the `occurrence_id` and,
+for a bundle within an APK, the `member_index`. Optional `class_ids` and
+`path_ids` narrow the object table before paging. A changed digest prevents
+delivery. The other collection, `format_record_headers`, pages the per-record headers a
 root artifact retains only a window of inline, such as a systemd journal's
 object headers past the first 32. The caller names the root file in the view's
 required absolute `artifact_path`; Evidence's subject path is display metadata and never

@@ -27,7 +27,12 @@ import {
 import { prepareAnalysisViewProjection } from "../../domain/analysisView/analysisView.js";
 import { admitAnalysisViewParent } from "../../domain/analysisView/analysisViewProjection.js";
 import { prepareEvidenceJsonProjector } from "../../domain/analysisView/evidenceJsonView.js";
-import { formatRecordPageSource } from "../../domain/analysisView/artifactInventoryView.js";
+import { readUnityObjectPage } from "../../artifacts/unityObjectPage.js";
+import type { AnalysisViewParent } from "../../domain/analysisView/analysisViewParent.js";
+import {
+  formatRecordPageSource,
+  unityObjectPageSource,
+} from "../../domain/analysisView/artifactInventoryView.js";
 import { readFormatRecordHeaderPage } from "../../artifacts/formatRecordHeaderPage.js";
 import { translateArtifactFailure } from "../../resources/index.js";
 import { err, ok, type Result } from "../../domain/result.js";
@@ -97,8 +102,15 @@ export const inspectAnalysisView = async (
   );
 };
 
-const pagesFormatRecords = (view: AnalysisViewRequest): boolean =>
-  view.kind === "inventory" && view.collection === "format_record_headers";
+const pagesFormatRecords = (
+  view: AnalysisViewRequest,
+): view is Extract<
+  AnalysisViewRequest,
+  { kind: "inventory"; artifact_path: string }
+> =>
+  view.kind === "inventory" &&
+  (view.collection === "format_record_headers" ||
+    view.collection === "unity_objects");
 
 const inspectFormatRecordPage = async (
   input: ReadyAnalysisViewInput,
@@ -110,38 +122,43 @@ const inspectFormatRecordPage = async (
   const resolved = resolveAnalysisViewSource(input, lookup, projection);
   if (!resolved.ok) return resolved;
   const parent = resolved.value;
-  const target = formatRecordPageSource(analysisViewParentOf(parent));
-  if (!target.ok) return target;
   const view = input.view;
-  if (view.kind !== "inventory" || view.collection !== "format_record_headers")
+  if (!pagesFormatRecords(view))
     return projectResolvedAnalysisView(input, projection, parent, {
       budgetBytes,
     });
-  const project = (
-    items: Awaited<ReturnType<typeof readFormatRecordHeaderPage>>,
-  ) =>
+  type Page = NonNullable<AnalysisViewParent["formatRecordPage"]>;
+  const project = (page: Page) =>
     projectResolvedAnalysisView(input, projection, parent, {
       budgetBytes,
-      formatRecordPage: { items, total: target.value.total },
+      formatRecordPage: page,
     });
-  let projected: Result<Evidence, AnalysisError> | undefined;
+  const observe = (page: Page) => {
+    const projected = project(page);
+    return projected.ok ? projected.value : undefined;
+  };
+  let projected: Result<Evidence, AnalysisError>;
+  const request = { path: view.artifact_path, signal, resources };
   try {
-    const items = await readFormatRecordHeaderPage(
-      {
-        path: view.artifact_path,
-        format: target.value.format,
-        sha256: target.value.sha256,
-        start: view.offset,
-        limit: view.limit,
-        signal,
-        resources,
-      },
-      (completed) => {
-        projected = project(completed);
-        return projected.ok ? projected.value : undefined;
-      },
-    );
-    projected = project(items);
+    if (view.collection === "unity_objects") {
+      const source = unityObjectPageSource(analysisViewParentOf(parent), view);
+      if (!source.ok) return source;
+      projected = project(
+        await readUnityObjectPage(
+          { ...request, source: source.value, selection: view },
+          observe,
+        ),
+      );
+    } else {
+      const target = formatRecordPageSource(analysisViewParentOf(parent));
+      if (!target.ok) return target;
+      const { format, sha256, total } = target.value;
+      const items = await readFormatRecordHeaderPage(
+        { ...request, format, sha256, start: view.offset, limit: view.limit },
+        (completed) => observe({ items: completed, total }),
+      );
+      projected = project({ items, total });
+    }
   } catch (cause: unknown) {
     return err(
       translateArtifactFailure(

@@ -1149,3 +1149,35 @@ Evidence parameters retain the exact selected object, including omission or
 not process-memory telemetry or a claim that every format reader ran. Complete
 source identities and graph manifests remain content-addressed independently
 of delivery selection. No partial extraction is claimed on admission failure.
+
+### Unity inspection limits
+
+APK and standalone UnityFS inventory reuse the Unity reader's 16 MiB table
+buffer size for each SerializedFile and examine up to 1,024 bytes for the
+version string, including its terminator. Larger metadata retains readable
+version and platform fields. Class summaries share a 64 MiB representation
+budget across the inventory, charged at 512 bytes per distinct class per file
+for the grouping map, sorted rows and Evidence representation. An incomplete
+table releases its class charges and reports unknown counts. A limit leaves
+ordinary member hashing and extraction available. These buffers have no
+runtime override. Inspect individual bundles separately or extract a member
+for further analysis if it exceeds the per-file buffer.
+
+APK inventory buffers one matching UnityFS member at a time, up to 64 MiB
+of ZIP plaintext. Larger bundles keep their header. Extract the bundle and
+inspect it as a standalone file to use positional reads. Nested UnityFS
+directories, logical serialized reads and decoded compressed blocks share
+an additional work allowance across the APK, using `artifact_limits.expanded_bytes`
+when supplied or the larger of 256 MiB and 500 times the APK size. The
+standalone reader's per-block and directory limits still apply. Nested rows
+and BuildSettings scene strings share the inventory representation budget
+with class summaries. A stopped directory listing retains admitted rows and
+reports unknown coverage. Bounded release-exposure scans only check headers.
+
+The [Unity object view](../unityfs.md#page-unity-objects) reads at most
+64 KiB of prefix fields per selected object. It retains selected prefixes and
+projected fields within a 64 MiB working allowance before applying the usual
+analysis-view page budget. Follow `coverage.next_offset` when fewer rows fit
+than requested. A field beyond the prefix reports `payload_status: "limit"`
+and preserves table identity and size. These buffers have no runtime override.
+Extract the member for further inspection when a field exceeds the prefix.

@@ -10,6 +10,9 @@ import {
 import { expect } from "vitest";
 import { createDirectAnalysis } from "../../../src/composition/directAnalysis.js";
 import { parseEvidence } from "../../../src/domain/evidence.js";
+import { occurrenceAt } from "../../fixtures/artifactEvidence.js";
+import { buildUnityFs } from "../../fixtures/unityfs.js";
+import { buildUnitySerializedFile } from "../../fixtures/unitySerializedFile.js";
 import { connectLocalToolsMcp } from "../../fixtures/localToolsMcp.js";
 import { createTestTempDirectory } from "../../fixtures/temporaryDirectory.js";
 import {
@@ -88,6 +91,18 @@ cliTest(
           `${positive ? "positive" : "negative"}.${fixture.extension}`,
         );
         const writer = new ZipWriter(new Uint8ArrayWriter());
+        if (fixture.extension === "apk" && positive) {
+          await writer.add(
+            "assets/renamed",
+            new Uint8ArrayReader(
+              buildUnityFs([{ path: "file", data: "content" }]),
+            ),
+          );
+          await writer.add(
+            "assets/bin/Data/level0",
+            new Uint8ArrayReader(buildUnitySerializedFile()),
+          );
+        }
         for (const script of fixture.scripts)
           await writer.add(script, new TextReader("export const value = 1;"));
         for (const name of Object.keys(libraries))
@@ -108,6 +123,43 @@ cliTest(
         expect(response.isError).not.toBe(true);
         const mcp = parseEvidence(response.structuredContent);
         expect(mcp).toEqual(evidence);
+        if (fixture.extension === "apk")
+          expect(evidence.normalized_result).toMatchObject({
+            unity_assets: positive
+              ? [
+                  {
+                    path: "assets/bin/Data/level0",
+                    inspection: {
+                      kind: "serialized-file",
+                      objects: { status: "counted", total: 4 },
+                    },
+                  },
+                  {
+                    path: "assets/renamed",
+                    inspection: { kind: "unityfs-header", format_version: 8 },
+                  },
+                ]
+              : [],
+            unity_candidates: positive
+              ? [
+                  {
+                    role: "scene-candidate",
+                    occurrence_ids: [
+                      occurrenceAt(inventory, "assets/bin/Data/level0")
+                        .occurrence_id,
+                    ],
+                  },
+                  {
+                    role: "unity-player",
+                    abi_directory: "arm64-v8a",
+                    occurrence_ids: [
+                      occurrenceAt(inventory, "lib/arm64-v8a/libunity.so")
+                        .occurrence_id,
+                    ],
+                  },
+                ]
+              : [],
+          });
         expect(evidence.normalized_result).toMatchObject({
           runtime_families: positive
             ? fixture.extension === "apk"

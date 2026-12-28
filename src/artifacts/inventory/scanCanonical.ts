@@ -1,5 +1,6 @@
 import type { JvmClassMetadata } from "../../domain/formatMetadata/jvmClassMetadata.js";
 import { isAborted } from "../../domain/analysisErrorCore.js";
+import { artifactExpansionBudgetBytes } from "../../domain/artifactExpansionBudget.js";
 import type { ArtifactInventoryPartialObservation } from "../../domain/artifactPartialObservation.js";
 import type { ArtifactInventorySnapshot } from "../../domain/artifactInventorySnapshot.js";
 import {
@@ -215,6 +216,8 @@ const scanCanonical = async <T = undefined>(
       options.asarHeaderAdmission,
       options.acquisitionLimits,
       memberConsumer?.boundEntries,
+      options.readerLimits?.expanded_bytes ??
+        artifactExpansionBudgetBytes(metadata.size),
     );
     const snapshot = await buildInventorySnapshot(
       {

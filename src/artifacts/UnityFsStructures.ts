@@ -1,5 +1,5 @@
 import { Budget } from "../domain/budget.js";
-import type { FileHandle } from "node:fs/promises";
+import type { ByteSource } from "../domain/byteSource.js";
 import {
   ArtifactReaderFailure,
   malformedArtifact,
@@ -7,7 +7,7 @@ import {
   truncatedArtifact,
   assertArtifactReadActive,
 } from "../resources/index.js";
-import { readArtifactFileBytes } from "./ArtifactFileRange.js";
+import { readExactArtifactSource } from "./ArtifactFileRange.js";
 import { decodeLz4Block } from "../compression/Lz4Block.js";
 import { decodeLzmaBlock } from "../compression/LzmaBlock.js";
 import {
@@ -27,6 +27,8 @@ import {
   UNITYFS_FORMAT_VERSION_MAX,
   UNITYFS_FORMAT_VERSION_MIN,
   UNITYFS_HEADER_PREFIX_BYTES,
+  UNITY_TABLE_BYTES,
+  UNITY_REPRESENTATION_BYTES,
   unityFsLayoutFlags,
 } from "../domain/unityfsFormat.js";
 import { decodeStrictUtf8 } from "../domain/strictUtf8.js";
@@ -37,8 +39,6 @@ const MAX_BLOCK_ENCODED_BYTES =
   MAX_BLOCK_UNCOMPRESSED_BYTES +
   Math.floor(MAX_BLOCK_UNCOMPRESSED_BYTES / 255) +
   16;
-const MAX_TABLE_BYTES = 16 * 1024 * 1024;
-const DIRECTORY_BUDGET_BYTES = 64 * 1024 * 1024;
 
 const directoryLimit = (): ArtifactReaderFailure =>
   new ArtifactReaderFailure(
@@ -145,18 +145,22 @@ export const UNITYFS_BLOCK_DECODED_BUDGET_BYTES = MAX_BLOCK_UNCOMPRESSED_BYTES;
 export const UNITYFS_BLOCK_ENCODED_BUDGET_BYTES = MAX_BLOCK_ENCODED_BYTES;
 
 export const readUnityFsHeader = async (
-  handle: FileHandle,
-  size: number,
+  source: ByteSource,
   signal?: AbortSignal,
 ): Promise<UnityFsHeader | undefined> => {
-  const prefix = await readArtifactFileBytes(
+  const { size } = source;
+  const prefix = await readExactArtifactSource(
     "unityfs",
-    handle,
+    source,
     0,
     Math.min(size, UNITYFS_HEADER_PREFIX_BYTES),
     size,
     signal,
   );
+  return parseUnityFsHeader(prefix, size);
+};
+
+const supportedUnityFsHeader = (prefix: Uint8Array) => {
   const observed = observeUnityFsHeader(prefix);
   if (observed === undefined) return undefined;
   if (observed.state === "truncated")
@@ -181,6 +185,15 @@ export const readUnityFsHeader = async (
       "unavailable",
       `UnityFS format ${String(facts.formatVersion)} is unsupported; ${String(UNITYFS_FORMAT_VERSION_MIN)}-${String(UNITYFS_FORMAT_VERSION_MAX)} are supported`,
     );
+  return facts;
+};
+
+export const parseUnityFsHeader = (
+  prefix: Uint8Array,
+  size: number,
+): UnityFsHeader | undefined => {
+  const facts = supportedUnityFsHeader(prefix);
+  if (facts === undefined) return undefined;
   if (facts.declaredSize > BigInt(size))
     throw truncatedArtifact(
       "unityfs",
@@ -443,7 +456,7 @@ const parseNodes = async (
 };
 
 export const readUnityFsBlocksInfo = async (
-  handle: FileHandle,
+  source: ByteSource,
   header: UnityFsHeader,
   signal?: AbortSignal,
 ): Promise<UnityFsBlocksInfo> => {
@@ -454,8 +467,8 @@ export const readUnityFsBlocksInfo = async (
       "UnityFS directory layout is unavailable",
     );
   if (
-    header.compressedBlocksInfoSize > MAX_TABLE_BYTES ||
-    header.uncompressedBlocksInfoSize > MAX_TABLE_BYTES
+    header.compressedBlocksInfoSize > UNITY_TABLE_BYTES ||
+    header.uncompressedBlocksInfoSize > UNITY_TABLE_BYTES
   )
     throw directoryLimit();
   const unalignedDataStart = header.blocksInfoAtEnd
@@ -469,13 +482,13 @@ export const readUnityFsBlocksInfo = async (
     : header.declaredSize;
   if (dataStart < 0 || dataStart > dataEnd)
     throw unityFsFormatFailure("declared data area exceeds the bundle extent");
-  const budget = new Budget(DIRECTORY_BUDGET_BYTES);
+  const budget = new Budget(UNITY_REPRESENTATION_BYTES);
   budget.charge(header.compressedBlocksInfoSize, directoryLimit);
   if (header.compression !== UNITYFS_COMPRESSION_NONE)
     budget.charge(header.uncompressedBlocksInfoSize, directoryLimit);
-  const compressed = await readArtifactFileBytes(
+  const compressed = await readExactArtifactSource(
     "unityfs",
-    handle,
+    source,
     layout.blocksInfoOffset,
     header.compressedBlocksInfoSize,
     header.declaredSize,
@@ -494,7 +507,7 @@ export const readUnityFsBlocksInfo = async (
     nodes,
     dataStart,
     limitations: await unityFsCoverageLimitations({
-      handle,
+      source,
       header,
       layout,
       unalignedDataStart,

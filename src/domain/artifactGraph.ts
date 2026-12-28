@@ -8,6 +8,7 @@ import {
   signedAfterPackingExplanationSchema,
 } from "./artifactIntegrity.js";
 import { artifactFormatMetadataSchema } from "./artifactFormatMetadata.js";
+import { unityAssetSchema } from "./unityAsset.js";
 import { z } from "zod";
 import { artifactReaderLimitsSchema } from "./artifactReaderLimits.js";
 import { prefixedDigestSchema } from "./../domain/digests.js";
@@ -299,6 +300,7 @@ export const artifactOccurrenceSchema = z.object({
   source_path: z.string().exactOptional(),
   declared_integrity: artifactIntegrityClaimSchema.exactOptional(),
   format_metadata: artifactFormatMetadataSchema.exactOptional(),
+  unity_asset: unityAssetSchema.exactOptional(),
   link_target: artifactLinkTargetSchema.exactOptional(),
   limitations: z.array(z.string()),
 });
