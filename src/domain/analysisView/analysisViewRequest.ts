@@ -1,3 +1,4 @@
+import { unityReportRequestSchema } from "./unityReportSchema.js";
 import { artifactComparisonViewRequestSchema } from "./artifactComparisonView.js";
 import { bundleComparisonViewRequestSchema } from "./bundleComparisonView.js";
 import { webSourceLocationViewRequestSchema } from "./webSourceLocationView.js";
@@ -156,6 +157,7 @@ export const analysisViewRequestSchema = z.discriminatedUnion("kind", [
   nativeProcedureReferencesViewRequestSchema,
   nativeLoadImageViewRequestSchema,
   artifactInventoryViewRequestSchema,
+  unityReportRequestSchema,
   artifactExtractionViewRequestSchema,
   wasmViewRequestSchema,
   machoViewRequestSchema,

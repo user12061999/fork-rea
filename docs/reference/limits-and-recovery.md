@@ -1212,3 +1212,11 @@ With `dependency_graph: true`, nodes, edges and their source rows share the
 Follow `coverage.next_offset` when `byte_limited` is true. If the first row
 and its graph cannot fit, omit `dependency_graph` to read the original
 links or select fewer project assets.
+
+A [Unity report](../unityfs.md#report-on-a-saved-unity-object-page) has its
+own 1 MiB page allowance. Resume with `coverage.next_offset` on the same
+saved page. Each component and its references stay together. If one row or
+the report context cannot fit, set `asset_fields: []` to omit asset scalars.
+If needed, request a new object page with fewer project files or PathIDs.
+Only the original object request reopens those inputs. Use
+`source_page.coverage.next_offset` to continue that request.

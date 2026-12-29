@@ -2,6 +2,7 @@ import { basename } from "node:path";
 import { isMap, isSeq, type YAMLMap } from "yaml";
 import { Budget } from "./budget.js";
 import { captureParseFailure, malformedInput } from "./parseFailure.js";
+import { unityBuildOwnerLookup, unityScriptName } from "./unityObjectLinks.js";
 import type { UnityObjectPage, UnityObjectRecord } from "./unityObjectPage.js";
 import {
   unityScriptFileId,
@@ -45,45 +46,15 @@ interface Candidate {
 function unique<T>(map: Map<string, T | null>, key: string, value: T) {
   map.set(key, map.has(key) ? null : value);
 }
-function scriptName(row: UnityObjectRecord) {
-  const script = row.links.find((link) => link.field === "m_Script")?.external;
-  if (
-    script?.status === "matched" &&
-    script.object.class_id === 115 &&
-    script.object.payload_status === "read"
-  )
-    return script.object.name;
-  return undefined;
-}
 export function projectOwnerPaths(page: UnityObjectPage) {
   const ids = new Set<string>();
   for (const row of page.items) {
-    if (!row.project_comparison || !scriptName(row)) continue;
+    if (!row.project_comparison || !unityScriptName(row)) continue;
     const owner = row.links.find((link) => link.field === "m_GameObject");
     if (owner?.resolution === "local" && owner.target_class_id === 1)
       ids.add(owner.path_id);
   }
   return [...ids];
-}
-function buildOwner(
-  row: UnityObjectRecord,
-  owners: ReadonlyMap<number, UnityObjectRecord>,
-) {
-  const link = row.links.find((link) => link.field === "m_GameObject");
-  if (link?.target_index === undefined) return undefined;
-  const owner = owners.get(link.target_index);
-  if (
-    owner?.class_id !== 1 ||
-    owner.payload_status !== "read" ||
-    owner.links.filter(
-      (p) =>
-        p.field === "m_Component" &&
-        p.resolution === "local" &&
-        p.target_index === row.index,
-    ).length !== 1
-  )
-    return undefined;
-  return owner.name;
 }
 function projectIndex(
   sources: UnityProjectSources,
@@ -280,16 +251,16 @@ export function compareUnityProject(
   const indexed = captureParseFailure(() =>
     projectIndex(sources, files, budget),
   );
-  const byIndex = new Map(owners.map((o) => [o.index, o]));
+  const ownerName = unityBuildOwnerLookup(owners);
   for (const row of page.items) {
     if (!row.project_comparison) continue;
     const previous = row.project_comparison;
     const { build_enabled } = previous;
     const result = captureParseFailure((): UnityProjectComparison => {
       if (!indexed.ok) throw indexed.error;
-      const script = scriptName(row);
+      const script = unityScriptName(row);
       if (!script) return previous;
-      const game_object = buildOwner(row, byIndex);
+      const game_object = ownerName(row);
       if (!game_object)
         return {
           build_enabled,

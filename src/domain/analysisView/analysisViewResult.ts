@@ -1,3 +1,4 @@
+import { unityReportResultSchema } from "./unityReportSchema.js";
 import { artifactComparisonPageViewResultSchema } from "./artifactComparisonView.js";
 import { bundleComparisonPageViewResultSchema } from "./bundleComparisonView.js";
 import { nativeInventoryOperationSchema } from "../native/nativeInventory.js";
@@ -421,6 +422,20 @@ const machoPageViewResultSchema = viewPageVariants(
   machoPage("provenance"),
 );
 
+export const artifactInventoryPageSchema = z.strictObject({
+  kind: z.literal("inventory"),
+  view: artifactInventoryViewRequestSchema,
+  source_coverage: artifactInventoryCoverageSchema.exactOptional(),
+  manifest: artifactGraphManifestSchema,
+  inventory_evidence_ids: z.array(prefixedDigestSchema("ev")).min(1),
+  source_complete: z.boolean(),
+  items: artifactInventoryItemsSchema,
+  project_files: unityProjectFilesSchema.exactOptional(),
+  dependency_graph: unityDependencyGraphSchema.exactOptional(),
+  byte_limited: z.literal(true).optional(),
+  ...viewResultBase,
+});
+
 export const analysisViewResultSchema = z.discriminatedUnion("kind", [
   artifactComparisonPageViewResultSchema,
   bundleComparisonPageViewResultSchema,
@@ -772,19 +787,8 @@ export const analysisViewResultSchema = z.discriminatedUnion("kind", [
     ...il2cppMetadataViewContextSchema.shape,
     parent_operation: z.literal("inspect_il2cpp_metadata"),
   }),
-  z.strictObject({
-    kind: z.literal("inventory"),
-    view: artifactInventoryViewRequestSchema,
-    source_coverage: artifactInventoryCoverageSchema.exactOptional(),
-    manifest: artifactGraphManifestSchema,
-    inventory_evidence_ids: z.array(prefixedDigestSchema("ev")).min(1),
-    source_complete: z.boolean(),
-    items: artifactInventoryItemsSchema,
-    project_files: unityProjectFilesSchema.exactOptional(),
-    dependency_graph: unityDependencyGraphSchema.exactOptional(),
-    byte_limited: z.literal(true).optional(),
-    ...viewResultBase,
-  }),
+  artifactInventoryPageSchema,
+  unityReportResultSchema,
   fileStringsPageViewResultSchema,
 ]);
 

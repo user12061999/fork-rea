@@ -26,6 +26,9 @@ export interface AnalysisViewProjection {
   seal(projection: UnsignedAnalysisView): AnalysisViewResult;
 }
 
+export const analysisViewDigest = (projection: UnsignedAnalysisView) =>
+  digestCanonicalValue(projection, "Analysis view");
+
 export const sealViewWith =
   (schema: {
     parse(value: unknown): AnalysisViewResult;
@@ -33,7 +36,7 @@ export const sealViewWith =
   (projection) =>
     schema.parse({
       ...projection,
-      view_digest: digestCanonicalValue(projection, "Analysis view"),
+      view_digest: analysisViewDigest(projection),
     });
 
 const parentEvidenceIdSchema = prefixedDigestSchema("ev");

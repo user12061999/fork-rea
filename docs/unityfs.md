@@ -259,6 +259,55 @@ Combine project objects by selected file path, digest and fileID. A page
 can include a target whose own outgoing links have yet to be examined.
 Missing TypeTrees, unsupported fields and unmatched candidates leave gaps.
 
+## Report on a saved Unity object page
+
+Save the complete Evidence returned by a `unity_objects` request. To review
+that snapshot without opening the APK, bundle or project again, use the
+page as the source for `inspect_analysis_view`. In a retained MCP session,
+use the page's own `evidence_id`. Its `parent_evidence_id` identifies the
+original inspection or inventory and selects a different record.
+
+For the CLI, save the following request as `report.json`, replace the path
+with the absolute path to your saved page, and run
+`rea inspect-analysis-view report.json --json`.
+
+```json
+{
+  "source": { "kind": "evidence-file", "path": "/work/unity-page.json" },
+  "view": { "kind": "unity-report", "asset_fields": ["count", "speed"] }
+}
+```
+
+The report covers **only the objects on the saved page**. `totals` includes
+the object count, serialized bytes and number of MonoBehaviours with a
+nonempty matched script name. Repeated uses of one script count separately.
+`missing_type_trees` counts explicit `no_type_tree` results. A zero count
+can also mean the source request omitted `decode_fields`. Check
+`source_page.decode_fields` and `source_page.resolve_external` to see which
+checks the caller requested. A missing flag means it was omitted.
+
+- `class` rows rank object classes by serialized bytes, largest first. Each
+  names the first largest object by table index and PathID. Start there
+  when reviewing storage. External streams, memory use, duplicate content
+  and potential savings require separate measurements.
+- `component` rows keep script pointers, any decoded build fields and the
+  separate scene comparison. A GameObject name needs a verified backlink
+  on the saved page or an existing project comparison candidate. For a
+  scene array such as `levels`, read the references in field order and use
+  each target's `file_index` with `project_files`. The example selects
+  two exact scalar names on referenced assets. Omit `asset_fields` to keep
+  all recorded scalars, or pass `[]` to keep only the pointers and target
+  identities. Scene fields remain unchanged. Project values describe the
+  selected source revision and cannot confirm runtime gameplay.
+- `build-settings` rows retain any scene paths in build order. These rows
+  and the component rows follow the class ranking in object-table order.
+
+Follow `coverage.next_offset` with the same saved page for more report rows.
+The totals repeat on each report page. To read more **objects**, resume the
+original `unity_objects` request using `source_page.coverage.next_offset`
+and `source_page.inventory_parent_id`. Check the original filters and offset
+even when that selection is exhausted. A new object page reopens the inputs.
+
 ## Distinguish an empty file from an empty directory
 
 Use the occurrence's `entry_kind` when comparing the inventory with an

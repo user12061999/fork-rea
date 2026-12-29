@@ -1301,6 +1301,15 @@ using source candidates. Scene and asset values describe the selected files.
 Set `dependency_graph: true` to [trace dependencies on an object page](../unityfs.md#trace-dependencies-on-an-object-page).
 Use `row_index` to look up each edge's source record and `coverage.next_offset`
 to continue. Node positions apply only to the returned page.
+
+For a [Unity report](../unityfs.md#report-on-a-saved-unity-object-page),
+pass the saved `unity_objects` page as the source of `inspect_analysis_view`
+with `view: {kind: "unity-report"}`. Use the page’s own `evidence_id` in
+a retained session. The report ranks classes by serialized bytes and keeps
+build fields separate from project candidates. To select scalar fields on
+referenced project assets, pass their exact names in `view.asset_fields`.
+The report reads only the saved Evidence.
+
 The other collection, `format_record_headers`, pages the per-record headers a
 root artifact retains only a window of inline, such as a systemd journal's
 object headers past the first 32. The caller names the root file in the view's

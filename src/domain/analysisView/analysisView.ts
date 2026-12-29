@@ -1,3 +1,4 @@
+import { projectUnityReport } from "./unityReportView.js";
 import { projectNativeByteReadView } from "./nativeByteReadView.js";
 import { projectArtifactComparisonView } from "./artifactComparisonView.js";
 import { projectBundleComparisonView } from "./bundleComparisonView.js";
@@ -345,6 +346,7 @@ const projectSelectedAnalysisView = (
   accumulators: AnalysisViewAccumulators,
   evidenceJsonPageBytes: number,
 ): Result<UnsignedAnalysisView, AnalysisError> => {
+  if (view.kind === "unity-report") return projectUnityReport(parent, view);
   if (view.kind === "cyclonedx") return projectCycloneDxView(parent, view);
   if (view.kind === "recorded-array")
     return projectRecordedArrayView(parent, view);

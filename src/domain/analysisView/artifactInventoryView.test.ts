@@ -23,7 +23,7 @@ import {
 } from "./artifactInventoryView.js";
 import type { AnalysisViewParent } from "./analysisViewParent.js";
 import { changedEvidenceSubject } from "../../../tests/fixtures/evidenceSubject.js";
-import { sealAnalysisView } from "./analysisView.js";
+import { projectAnalysisView, sealAnalysisView } from "./analysisView.js";
 import { ANALYSIS_VIEW_PAGE_BYTES } from "./analysisViewErrors.js";
 
 const carrier = ARTIFACT_COMPARISON_EXAMPLE.left;
@@ -237,6 +237,274 @@ it("charges repeated external names to each delivered object and gives a usable 
   if (oversized.ok) throw new Error("Expected a page budget error");
   expect(projectAnalysisError(oversized.error).remediation.action).toContain(
     "Omit resolve_external",
+  );
+});
+
+const unityRow = (
+  index: number,
+  class_id: number,
+  byte_size: number,
+): UnityObjectRecord => ({
+  index,
+  path_id: String(index + 1),
+  type_index: 0,
+  class_id,
+  class_name: null,
+  byte_offset: 304 + index * 128,
+  byte_size,
+  name: null,
+  payload_status: "read",
+  links: [],
+});
+
+const unityReport = (
+  source: AnalysisViewParent,
+  normalizedResult: unknown,
+  options: object = {},
+) =>
+  projectAnalysisView(
+    {
+      ...source,
+      operation: "inspect_analysis_view",
+      predicateType: "rea.analysis-view",
+      normalizedResult,
+    },
+    analysisViewRequestSchema.parse({ kind: "unity-report", ...options }),
+  );
+
+it("ranks serialized classes on a partial Unity page and requires a unique component backlink", () => {
+  const { source, view } = unityInventory();
+  const owner = unityRow(3, 1, 80);
+  owner.name = "Controller";
+  const component = unityRow(4, 114, 30);
+  component.links = [
+    {
+      field: "m_GameObject",
+      resolution: "local",
+      target_index: 3,
+      target_class_id: 1,
+      path_id: "4",
+      file_id: 0,
+    },
+  ];
+  owner.links = [
+    {
+      field: "m_Component",
+      resolution: "local",
+      target_index: 4,
+      target_class_id: 114,
+      path_id: "5",
+      file_id: 0,
+    },
+  ];
+  const settings = unityRow(7, 141, 20);
+  settings.build_scenes = ["Assets/Z.unity", "Assets/A.unity"];
+  const items = [
+    owner,
+    component,
+    unityRow(5, 198, 60),
+    unityRow(6, 198, 60),
+    settings,
+  ];
+  const saved = () =>
+    sealAnalysisView(
+      page(
+        {
+          ...source,
+          formatRecordPage: { items, total: 12, byte_limited: true },
+        },
+        { ...view, offset: 3, limit: 6 },
+      ),
+    );
+  const original = saved();
+  expect(unityReport(source, original)).toMatchObject({
+    ok: true,
+    value: {
+      source_page: {
+        offset: 3,
+        byte_limited: true,
+        coverage: { examined: 5, next_offset: 8, exhausted: false },
+      },
+      coverage: { total: 6, examined: 6, exhausted: true },
+      totals: {
+        objects: 5,
+        serialized_bytes: 250,
+        game_objects: 1,
+        mono_behaviours: 1,
+        named_scripts: 0,
+        missing_type_trees: 0,
+      },
+      items: [
+        {
+          kind: "class",
+          class_id: 198,
+          objects: 2,
+          serialized_bytes: 120,
+          largest_object: { index: 5, path_id: "6", byte_size: 60 },
+        },
+        { class_id: 1 },
+        { class_id: 114 },
+        { class_id: 141 },
+        {
+          kind: "component",
+          index: 4,
+          game_object_name: "Controller",
+          script_name: null,
+        },
+        {
+          kind: "build-settings",
+          build_scenes: ["Assets/Z.unity", "Assets/A.unity"],
+        },
+      ],
+    },
+  });
+  owner.links.push(owner.links[0]!);
+  const ambiguous = unityReport(source, saved());
+  if (!ambiguous.ok || ambiguous.value.kind !== "unity-report")
+    throw new Error("Expected Unity report");
+  expect(ambiguous.value.items[4]).toMatchObject({
+    kind: "component",
+    game_object_name: null,
+  });
+  expect(
+    unityReport(source, { ...original, view_digest: "0".repeat(64) }).ok,
+  ).toBe(false);
+  const inconsistent = sealAnalysisView(
+    page(
+      { ...source, formatRecordPage: { items, total: 2 } },
+      { ...view, limit: 6 },
+    ),
+  );
+  expect(unityReport(source, inconsistent).ok).toBe(false);
+  const empty = sealAnalysisView(
+    page(
+      { ...source, formatRecordPage: { items: [], total: 0 } },
+      { ...view, class_ids: [] },
+    ),
+  );
+  expect(unityReport(source, empty)).toMatchObject({
+    ok: true,
+    value: {
+      source_page: { class_ids: [] },
+      totals: { objects: 0 },
+      items: [],
+      coverage: { status: "empty" },
+    },
+  });
+});
+
+it("checks script and asset indices against the selected project files", () => {
+  const { source, view } = unityInventory();
+  const scene_path = resolve("Level.unity");
+  const script = resolve("Counter.cs.meta");
+  const asset = resolve("Level.prefab");
+  const project_sources = {
+    scene_path,
+    script_meta_paths: [script],
+    asset_paths: [asset],
+  };
+  const project_files = [scene_path, script, asset, asset + ".meta"].map(
+    (path) => ({ path, sha256: "a".repeat(64) }),
+  );
+  function saved(script_meta_index: number, file_index: number) {
+    const component = unityRow(1, 114, 40);
+    component.project_comparison = {
+      status: "candidate",
+      game_object: "Level",
+      game_object_file_id: "11",
+      component_file_id: "12",
+      build_enabled: true,
+      source_enabled: true,
+      script_guid: "b".repeat(32),
+      script_meta_index,
+      fields: [
+        {
+          name: "level",
+          references: [
+            {
+              status: "resolved",
+              guid: "c".repeat(32),
+              file_id: "10",
+              target: { file_index, class_id: 114, scalars: [] },
+            },
+          ],
+        },
+      ],
+    };
+    return sealAnalysisView(
+      page(
+        {
+          ...source,
+          formatRecordPage: { items: [component], total: 1, project_files },
+        },
+        { ...view, project_sources },
+      ),
+    );
+  }
+  expect(unityReport(source, saved(1, 2))).toMatchObject({
+    ok: true,
+    value: { totals: { project_references: { resolved: 1 } } },
+  });
+  expect(unityReport(source, saved(0, 2)).ok).toBe(false);
+  expect(unityReport(source, saved(1, 3)).ok).toBe(false);
+  expect(unityReport(source, saved(1, 4)).ok).toBe(false);
+});
+
+it("budgets repeated GameObject names, resumes at the first omitted component and rejects oversized report context", () => {
+  const { source, view } = unityInventory();
+  const owner = unityRow(0, 1, 61000);
+  owner.name = "A".repeat(60000);
+  const components = Array.from({ length: 20 }, (_, index) => {
+    const row = unityRow(index + 1, 114, 32);
+    row.links.push({
+      field: "m_GameObject",
+      file_id: 0,
+      path_id: owner.path_id,
+      resolution: "local",
+      target_index: owner.index,
+      target_class_id: 1,
+    });
+    owner.links.push({
+      field: "m_Component",
+      file_id: 0,
+      path_id: row.path_id,
+      resolution: "local",
+      target_index: row.index,
+      target_class_id: 114,
+    });
+    return row;
+  });
+  const items = [owner, ...components];
+  const saved = sealAnalysisView(
+    page(
+      { ...source, formatRecordPage: { items, total: items.length } },
+      { ...view, limit: items.length },
+    ),
+  );
+  const first = unityReport(source, saved);
+  if (!first.ok || first.value.kind !== "unity-report")
+    throw Error("Expected a report");
+  expect(first.value.byte_limited).toBe(true);
+  expect(
+    Buffer.byteLength(JSON.stringify(sealAnalysisView(first.value))),
+  ).toBeLessThanOrEqual(ANALYSIS_VIEW_PAGE_BYTES);
+  const offset = first.value.coverage.next_offset;
+  expect(offset).toBe(first.value.items.length);
+  const last = unityReport(source, saved, { offset });
+  if (!last.ok || last.value.kind !== "unity-report")
+    throw Error("Expected a report continuation");
+  expect(last.value.coverage.exhausted).toBe(true);
+  expect(
+    [...first.value.items, ...last.value.items].flatMap((row) =>
+      row.kind === "component" ? [row.index] : [],
+    ),
+  ).toEqual(components.map((row) => row.index));
+  const large = unityReport(source, saved, {
+    asset_fields: ["X".repeat(ANALYSIS_VIEW_PAGE_BYTES)],
+  });
+  if (large.ok) throw Error("Expected a report size error");
+  expect(projectAnalysisError(large.error).remediation.action).toContain(
+    "asset_fields: []",
   );
 });
 

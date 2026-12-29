@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect } from "vitest";
 import { parseEvidence } from "../../../src/domain/evidence.js";
@@ -850,6 +850,145 @@ cliTest(
         to: null,
         status: "missing_object",
       });
+    } finally {
+      await callOk(call, "close_binary");
+    }
+  },
+);
+
+cliTest(
+  "reports retained Unity object pages after source removal and keeps report paging separate from inventory coverage",
+  async ({ cli }) => {
+    const { root, path, scene_path, script, prefab, second, guid, asset } =
+      await sceneWithLevels();
+    const call = await cli.sharedMcpCall!();
+    await callOk(call, "open_binary", { path });
+    try {
+      const inspected = await callOk(call, "inspect_artifact", {
+        detail: "complete",
+      });
+      const inspection = parseEvidence(inspected.structuredContent);
+      const occurrence_id = inventoryOf(inspection).occurrences.find(
+        (row) => row.logical_path === "level0",
+      )!.occurrence_id;
+      const source = {
+        kind: "retained-evidence",
+        evidence_id: inspection.evidence_id,
+      };
+      const invalid = await call("inspect_analysis_view", {
+        source,
+        view: { kind: "unity-report" },
+      });
+      expect(invalid.isError).toBe(true);
+      expect(JSON.stringify(invalid.content)).toContain("unity_objects");
+      const result = await callOk(call, "inspect_analysis_view", {
+        source,
+        view: {
+          kind: "inventory",
+          collection: "unity_objects",
+          artifact_path: path,
+          occurrence_id,
+          offset: 1,
+          limit: 1,
+          resolve_external: true,
+          decode_fields: true,
+          project_sources: {
+            scene_path,
+            script_meta_paths: [script],
+            asset_paths: [prefab, second],
+          },
+        },
+      });
+      const stored = parseEvidence(result.structuredContent);
+      const saved = join(root, "page-evidence.json");
+      await writeFile(saved, JSON.stringify(stored));
+      await rm(prefab);
+      await rm(scene_path);
+      const retained = {
+        kind: "retained-evidence",
+        evidence_id: stored.evidence_id,
+      };
+      const view = { kind: "unity-report", limit: 1, asset_fields: ["count"] };
+      const first = parseEvidence(
+        (
+          await callOk(call, "inspect_analysis_view", {
+            source: retained,
+            view,
+          })
+        ).structuredContent,
+      );
+      const report = analysisViewResultSchema.parse(first.normalized_result);
+      expect(report).toMatchObject({
+        kind: "unity-report",
+        parent_evidence_id: stored.evidence_id,
+        source_page: {
+          inventory_parent_id: inspection.evidence_id,
+          occurrence_id,
+          resolve_external: true,
+          decode_fields: true,
+          offset: 1,
+          coverage: { total: 2, examined: 1, exhausted: true },
+        },
+        coverage: { total: 2, examined: 1, next_offset: 1, exhausted: false },
+        totals: {
+          objects: 1,
+          mono_behaviours: 1,
+          named_scripts: 1,
+          missing_type_trees: 1,
+          project_candidates: 1,
+          project_references: { local: 1, resolved: 3, unresolved: 1, null: 1 },
+        },
+        items: [
+          {
+            kind: "class",
+            class_id: 114,
+            objects: 1,
+            largest_object: { index: 1, path_id: "44" },
+          },
+        ],
+      });
+      if (report.kind !== "unity-report")
+        throw new Error("Expected Unity report");
+      const next = { ...view, offset: report.coverage.next_offset };
+      const mcp = await callOk(call, "inspect_analysis_view", {
+        source: retained,
+        view: next,
+      });
+      const complete = analysisViewResultSchema.parse(
+        parseEvidence(mcp.structuredContent).normalized_result,
+      );
+      expect(complete).toMatchObject({
+        coverage: { examined: 1, next_offset: null, exhausted: true },
+        items: [
+          {
+            kind: "component",
+            script_name: "Counter",
+            game_object_name: "Factory",
+            ...sceneComparison(guid, asset)[0],
+          },
+        ],
+      });
+      const read = inspectEvidenceView(cli, saved, join(root, "report.json"));
+      expect(await read(next)).toEqual(complete);
+      const narrow = await read({ ...next, asset_fields: [] });
+      if (
+        narrow.kind !== "unity-report" ||
+        narrow.items[0]?.kind !== "component"
+      )
+        throw new Error("Expected one component");
+      const candidate = narrow.items[0].project_comparison;
+      if (candidate?.status !== "candidate")
+        throw new Error("Expected scene candidate");
+      expect(candidate.fields[1]).toMatchObject({
+        name: "levels",
+        references: [
+          { target: { file_index: 2, scalars: [] } },
+          { target: { file_index: 4, scalars: [] } },
+          { status: "null" },
+          { target: { file_index: 2, scalars: [] } },
+        ],
+      });
+      expect(narrow.project_files).toEqual(pageOf(stored).project_files);
     } finally {
       await callOk(call, "close_binary");
     }

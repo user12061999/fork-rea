@@ -853,6 +853,13 @@ references to selected prefabs. Check each candidate against the build.
 The projection never opens an APK. The object view requires the caller to
 name the APK again so REA can verify its bytes.
 
+To review the same objects later, save the full object page Evidence and
+[request a Unity report](../../unityfs.md#report-on-a-saved-unity-object-page).
+The report lists the largest classes on that page and the script names
+identified there. For a level list, follow the scene field's references in
+order and check the prefab values separately from the build. This works
+without the APK or the Unity project on disk.
+
 ## Resource and lifecycle limits
 
 REA retains one serialized session with private, immutable APK, engine JAR and
