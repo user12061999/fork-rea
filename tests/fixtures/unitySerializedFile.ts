@@ -1,21 +1,52 @@
+type TreeNode = [
+  level: number,
+  type: string | number,
+  name: string | number,
+  bytes: number,
+  flags?: number,
+  array?: number,
+];
+
+export const unityBehaviourTree = (...fields: TreeNode[]): TreeNode[] => [
+  [0, 263, 55, -1, 0x8000],
+  [1, 564, 374, 12],
+  [2, 222, "m_FileID", 4],
+  [2, 814, "m_PathID", 8],
+  [1, 928, 349, 1, 0x4101],
+  [1, 616, 490, 12],
+  [2, 222, "m_FileID", 4],
+  [2, 814, "m_PathID", 8],
+  [1, 840, 427, -1, 0x88001],
+  [2, 49, 49, -1, 0x84001, 1],
+  [3, 222, 795, 4],
+  [3, 81, 106, 1],
+  ...fields,
+];
+
 export const buildUnitySerializedFile = ({
   version = 22,
   little = true,
-  tree = false,
+  trees,
+  tree = trees !== undefined,
   types = [28, 114, 987654],
   objects = [0, 1, 0, 2],
   payloads,
   pathIds,
+  scriptTypes = [],
+  externals = [],
   platform = 13,
   engineVersion = "2021.3.32f1",
 }: {
   version?: number;
   little?: boolean;
   tree?: boolean;
+  trees?: TreeNode[][];
   types?: number[];
   objects?: number[];
   payloads?: Buffer[];
   pathIds?: bigint[];
+  scriptTypes?: { file: number; path: bigint }[];
+  externals?: { path: string; guid?: Buffer; type?: number; prefix?: string }[];
   platform?: number;
   engineVersion?: string;
 } = {}) => {
@@ -35,24 +66,46 @@ export const buildUnitySerializedFile = ({
     else bytes.writeBigInt64BE(BigInt(value));
     return bytes;
   };
+  const treeBytes = (nodes: TreeNode[]) => {
+    const strings: Buffer[] = [];
+    let length = 0;
+    const key = (value: string | number) => {
+      if (typeof value === "number") return int(value | 0x80000000);
+      const start = length;
+      const bytes = Buffer.from(value + "\0");
+      strings.push(bytes);
+      length += bytes.length;
+      return int(start);
+    };
+    const rows = nodes.flatMap(
+      ([depth, type, name, bytes, flags = 0, array = 0], index) => [
+        Buffer.from([Number(little), Number(!little), depth, array]),
+        key(type),
+        key(name),
+        int(bytes),
+        int(index),
+        int(flags),
+        ...(version >= 19 ? [long(0)] : []),
+      ],
+    );
+    return [
+      int(nodes.length),
+      int(length),
+      ...rows,
+      ...strings,
+      ...(version >= 21 ? [int(1), int(0)] : []),
+    ];
+  };
   const declarations = Buffer.concat([
     Buffer.from(engineVersion + "\0"),
     int(platform),
     Buffer.from([Number(tree)]),
     int(types.length),
-    ...types.flatMap((id) => [
+    ...types.flatMap((id, i) => [
       int(id),
       Buffer.from([0, 255, 255]),
       Buffer.alloc(id === 114 ? 32 : 16),
-      ...(tree
-        ? [
-            int(1),
-            int(2),
-            Buffer.alloc(version >= 19 ? 32 : 24),
-            Buffer.from("x\0"),
-            ...(version >= 21 ? [int(1), int(0)] : []),
-          ]
-        : []),
+      ...(tree ? treeBytes(trees?.[i] ?? [[0, "x", 55, -1]]) : []),
     ]),
     int(objects.length),
   ]);
@@ -63,17 +116,29 @@ export const buildUnitySerializedFile = ({
     dataBytes += data.length;
     return { start, data };
   });
+  const alignment = (4 - (declarations.length % 4)) % 4;
   const metadata = Buffer.concat([
     declarations,
-    Buffer.alloc((4 - (declarations.length % 4)) % 4),
+    Buffer.alloc(objects.length ? alignment : 0),
     ...objects.flatMap((index, i) => [
       long(pathIds?.[i] ?? i + 1),
       wide ? long(ranges[i]!.start) : int(ranges[i]!.start),
       int(ranges[i]!.data.length),
       int(index),
     ]),
-    int(0),
-    int(0),
+    int(scriptTypes.length),
+    ...scriptTypes.flatMap((script, i) => [
+      int(script.file),
+      ...(objects.length === 0 && i === 0 ? [Buffer.alloc(alignment)] : []),
+      long(script.path),
+    ]),
+    int(externals.length),
+    ...externals.flatMap((external) => [
+      Buffer.from((external.prefix ?? "") + "\0"),
+      external.guid ?? Buffer.alloc(16),
+      int(external.type ?? 0),
+      Buffer.from(external.path + "\0"),
+    ]),
     ...(version >= 20 ? [int(0)] : []),
     Buffer.alloc(1),
   ]);
@@ -117,6 +182,14 @@ export const unityPointer = (path: bigint, file = 0, little = true) => {
   return data;
 };
 
+export const unityBehaviour = (script: Buffer, little = true, name = "") =>
+  Buffer.concat([
+    unityPointer(-9007199254740993n, 0, little),
+    Buffer.alloc(4),
+    script,
+    unityString(name, little),
+  ]);
+
 export const unityGameObject = (
   name: string,
   pointers: Buffer[],
@@ -148,11 +221,6 @@ export const unitySceneFixture = (little = true) =>
       ),
       unityPointer(-9007199254740993n, 0, little),
       unityString("杏", little),
-      Buffer.concat([
-        unityPointer(-9007199254740993n, 0, little),
-        Buffer.alloc(4),
-        unityPointer(51n, 2, little),
-        unityString("", little),
-      ]),
+      unityBehaviour(unityPointer(51n, 2, little), little),
     ],
   });

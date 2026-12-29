@@ -14,6 +14,7 @@ import { ownedJsonValueSchema } from "../jsonValue.js";
 import { EvidenceIntegrityError } from "../evidenceErrors.js";
 import type { systemdJournalObjectHeaderSchema } from "../formatMetadata/androidAndSystemMetadata.js";
 import type { UnityObjectRecord } from "../unityObjectPage.js";
+import type { UnityProjectFiles } from "../unityProject.js";
 
 export const validateAnalysisViewSubject = (
   subject: Evidence["subject"] | undefined,
@@ -50,6 +51,7 @@ export interface AnalysisViewParent {
   readonly parameters?: unknown;
   readonly evidence?: Evidence;
   readonly formatRecordPage?: {
+    readonly project_files?: UnityProjectFiles;
     readonly items: readonly (FormatRecordHeader | UnityObjectRecord)[];
     readonly byte_limited?: boolean;
     readonly total: number;

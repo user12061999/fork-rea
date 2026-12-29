@@ -14,6 +14,18 @@ const failure = {
   required_bytes: offset.exactOptional(),
 };
 
+export const unityInspectionFailureSchema = z.strictObject(failure);
+
+export const unityExternalDeclarationSchema = z.strictObject({
+  path: z.string(),
+  guid_hex: z.string().regex(/^[a-f0-9]{32}$/u),
+  type: z.int32(),
+  prefix: z.string().exactOptional(),
+});
+export type UnityExternalDeclaration = z.output<
+  typeof unityExternalDeclarationSchema
+>;
+
 export const unityPathIdSchema = z
   .string()
   .regex(/^(?:0|-?[1-9][0-9]{0,18})$/u);

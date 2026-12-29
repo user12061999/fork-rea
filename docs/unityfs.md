@@ -115,12 +115,117 @@ save the returned page Evidence.
   `path_ids` and remove `class_ids` to check the component's `m_GameObject`
   pointer back to the original row. MonoBehaviour also reports `m_Script`.
   Null, missing, ambiguous, invalid and external pointers retain both input
-  IDs without a guessed target. In particular, an external PathID cannot be
-  resolved against the current file.
+  IDs. External PathIDs belong to a separate file.
 - Class 141 reports the ordered `build_scenes` strings. Inventory also keeps
   the unique scene list on `globalgamemanagers` as `build_settings`.
   Interpreting a scene's build index as a `levelN` association is an
   inference. It does not establish which scene or objects ran.
+
+## Trace an external script reference
+
+To find which script a MonoBehaviour references, use the same request and
+change the selection in `view` to `"class_ids": [114]` and `"resolve_external": true`.
+To narrow the result to a single component, also set `path_ids` to its
+signed decimal PathID as a string. Run `rea inspect-analysis-view page.json --json`
+again. Omitting `resolve_external` or setting it to false skips the extra reads.
+
+Find `m_Script` in `links`. A link with `resolution: "external"` keeps the
+original `file_id` and `path_id`. The positive FileID selects a one-based
+entry in the source SerializedFile's external file table. When readable,
+`external.declaration` preserves the path, raw GUID bytes in `guid_hex`,
+numeric type and any nonempty prefix. Check `external.status` before using
+the target.
+
+| Status                                   | What REA established                                                                                                                      |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `matched`                                | One verified file and one object row match. Check `external.object.class_id` for 115 (MonoScript), then read `name` and `payload_status`. |
+| `missing_object` or `ambiguous_object`   | The verified target file contains zero or multiple rows with this PathID.                                                                 |
+| `missing_file` or `ambiguous_file`       | The relative path identifies zero or multiple files within the selected container.                                                        |
+| `unavailable_file`                       | The entry lacks a verified hash or a readable, counted SerializedFile table. Inspect the target inventory entry.                          |
+| `incomplete_scope`                       | The inventory or bundle directory is incomplete. Use complete inventory Evidence and check traversal limitations.                         |
+| `unsupported_path` or `self_reference`   | The declaration uses an unsupported path, or points back to this source file.                                                             |
+| `missing_declaration` or `invalid_table` | The FileID has no entry, or the table could not be read. For a parsing failure, check `external.failure`.                                 |
+
+For a verified file, copy `external.file.occurrence_id` and its optional
+`member_index` into the next view. Keep the original root and parent Evidence,
+remove the source class filter, and use the link's `path_id` in `path_ids`.
+The file hash is in `external.file.sha256`. The same rules apply to
+`m_Component` and `m_GameObject` links. Each request follows one hop.
+
+Matching uses an exact, case-sensitive path relative to the source member's
+directory in the same bundle or the same direct APK listing. A bundle inside
+an APK has its own scope. REA never searches by basename, opens a path from
+the declaration on disk, or follows a URL. Absolute paths, backslashes,
+empty segments, `.` and `..` segments, and schemes such as `archive:/` stay
+unresolved. A match is an inference from path and PathID. It cannot confirm
+GUID identity or runtime binding.
+
+## Read MonoBehaviour fields
+
+To read a component's saved values, select `class_ids: [114]` and add
+`"decode_fields": true` to the same `unity_objects` view. Add `"resolve_external": true`
+to look up the script name on the same row. These options work independently
+and default to false. A script name alone gives no field layout.
+
+Check `script_fields.status` on each MonoBehaviour. A value of `no_type_tree`
+means the file lacks an embedded TypeTree. Field names and values remain
+unknown even if the script matched. Use a build with its TypeTree included
+to examine the fields for that build. Only `read` with an empty `fields` list
+establishes that the tree describes no custom fields and the prefix accounts
+for all object bytes.
+
+REA checks the tree for this row's `type_index` and reads top-level fields
+in declaration order after the aligned object name. It supports signed
+32-bit integers, finite floats, booleans, UTF-8 strings, two- through
+four-component float vectors in axis order and object pointers. Each field
+keeps its declared `name` and `type`, its `offset` relative to the start of
+the object, its `byte_size` including alignment padding and its `value`.
+For a pointer, follow `value.link_index` into the same row's zero-based
+`links` array. The entry has `field: "script_field"` and the same resolution
+rules as the built-in pointers.
+
+An unsupported type such as a collection or nested custom structure stops
+decoding at that field. For `unsupported`, `malformed` or `limit`, read
+`detail` and use only the fields already reported. Check `payload_status`
+separately for the built-in prefix. Page coverage counts object rows.
+It cannot establish that all fields were decoded or used at runtime.
+
+## Compare a scene with the build
+
+When the build omits its TypeTree, you can still check a selected scene
+for possible source values. In the same `unity_objects` view, set
+`class_ids` to `[114]` and `resolve_external` to `true`. Add this object as
+`project_sources`, replacing the example absolute paths with your own.
+
+```json
+{
+  "scene_path": "/work/Assets/Factory.unity",
+  "script_meta_paths": ["/work/Assets/Counter.cs.meta"],
+  "asset_paths": ["/work/Assets/Level.prefab", "/work/Assets/Config.asset"]
+}
+```
+
+Select a text scene and at least one script metadata file. Each optional
+asset also selects its adjacent `.meta`. REA reads only those project files
+and records their paths and SHA-256 digests in `project_files`. Indices into
+this list start at zero. Recheck the digests before combining pages.
+
+Read `project_comparison.status` on each MonoBehaviour. A `candidate` needs
+a named build GameObject that links back to the component, a matching
+MonoScript name and script metadata filename, and one direct scene
+component with the script GUID and matching owner name. Check `detail`
+when a match is unavailable or ambiguous. Prefab overrides and stripped
+scene components are outside this comparison.
+
+Compare `build_enabled` and `source_enabled` independently. A null value is
+unknown. Scalar `fields` retain their source text. When `decode_fields`
+establishes a supported build value, `comparison` can be `equal` or
+`different`. For references, check the status of each entry in order.
+`local` identifies a scene object. A `resolved` asset requires a unique
+selected GUID and fileID. Use `target.file_index` and `file_id` together
+because different prefabs can reuse an ID. Other statuses preserve null
+or unresolved references. A candidate cannot prove the source revision,
+the contents of a stripped build, or which level ran.
 
 ## Distinguish an empty file from an empty directory
 
@@ -280,5 +385,9 @@ Unity version coverage. Synthetic SerializedFile fixtures exercise formats
 tests cover Android player names, signed PathIDs, build scene lists, duplicate
 IDs and local references. The reader recognizes selected Android player
 layouts from Unity 5.5–5.6, 2017–2023 and 6000.x. Table facts remain available
-for other platforms and unknown revisions. Cross-file resolution, detailed
-asset payloads, texture contents and runtime behavior remain unexamined.
+for other platforms and unknown revisions. CLI and retained MCP fixtures
+cover external script and custom field references in an embedded bundle.
+Synthetic TypeTrees exercise field reads in formats 17–22 across both byte
+orders. They do not verify every Unity player layout. CLI fixtures also
+exercise direct APK and standalone UnityFS references. Cross-bundle binding,
+detailed asset payloads, texture contents and runtime behavior remain unexamined.

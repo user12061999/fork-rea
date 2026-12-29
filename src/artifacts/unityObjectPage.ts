@@ -3,6 +3,7 @@ import type { UnityObjectSource } from "../domain/analysisView/artifactInventory
 import { artifactExpansionBudgetBytes } from "../domain/artifactExpansionBudget.js";
 import { occurrenceIdForLocation } from "../domain/artifactIdentity.js";
 import { Budget } from "../domain/budget.js";
+import { UNITY_REPRESENTATION_BYTES } from "../domain/unityfsFormat.js";
 import {
   UnityObjectPageProbe,
   type UnityObjectPage,
@@ -24,6 +25,7 @@ import { UnityBundleCapture } from "./inventory/unityAssetInspection.js";
 import { readWithPageResources } from "./recordPageResources.js";
 import { UnityFsArtifactReader } from "./UnityFsArtifactReader.js";
 import { parseUnityFsHeader } from "./UnityFsStructures.js";
+import { readUnityProjectFiles } from "./unityProjectFiles.js";
 
 export interface UnityPageRequest {
   readonly path: string;
@@ -39,27 +41,79 @@ const changed = () =>
     { integrityCheck: "inventory-node" },
   );
 
-async function findOccurrence(
+interface FileSelection {
+  readonly path: string;
+  readonly occurrenceId: string;
+  readonly memberIndex?: number | undefined;
+}
+
+async function findEntries(
   reader: ArtifactReader,
   { source, signal }: UnityPageRequest,
-): Promise<ArtifactEntry> {
-  let ordinal = 0;
+  files: readonly FileSelection[],
+): Promise<Map<string, ArtifactEntry>> {
+  const wanted = new Map(files.map((file) => [file.path, file]));
+  const found = new Map<string, ArtifactEntry>();
+  const ordinals = new Map<string, number>();
+  const nested = source.format === "apk" && reader.format === "unityfs";
   for await (const entry of reader.entries(signal)) {
-    if (normalizeArtifactPath(entry.path) !== source.path) continue;
-    const id = occurrenceIdForLocation({
-      rootArtifactId: source.rootArtifactId,
-      logicalPath: source.path,
-      entryKind: entry.kind,
-      ...(ordinal === 0 ? {} : { duplicateOrdinal: ordinal }),
-    });
-    ordinal++;
-    if (id === source.occurrenceId && entry.kind === "file" && !entry.encrypted)
-      return entry;
+    const path = nested ? entry.path : normalizeArtifactPath(entry.path);
+    const file = wanted.get(path);
+    if (file === undefined) continue;
+    if (nested) {
+      const meta = entry.formatMetadata;
+      if (meta?.kind !== "unityfs-entry" || meta.index !== file.memberIndex)
+        continue;
+      if (
+        file.occurrenceId !== source.occurrenceId ||
+        (meta.flags & 4) === 0 ||
+        meta.source_path !== path
+      )
+        throw changed();
+    } else {
+      const ordinal = ordinals.get(path) ?? 0;
+      ordinals.set(path, ordinal + 1);
+      const id = occurrenceIdForLocation({
+        rootArtifactId: source.rootArtifactId,
+        logicalPath: path,
+        entryKind: entry.kind,
+        ...(ordinal === 0 ? {} : { duplicateOrdinal: ordinal }),
+      });
+      if (id !== file.occurrenceId) continue;
+      if (
+        reader.format === "unityfs" &&
+        (entry.formatMetadata?.kind !== "unityfs-entry" ||
+          (entry.formatMetadata.flags & 4) === 0)
+      )
+        throw changed();
+    }
+    if (entry.kind !== "file" || entry.encrypted) throw changed();
+    found.set(path, entry);
+    wanted.delete(path);
+    if (wanted.size === 0) return found;
   }
   throw changed();
 }
 
-async function readObjects(
+async function readVerified(
+  reader: ArtifactReader,
+  entry: ArtifactEntry,
+  sha256: string,
+  probe: UnityObjectPageProbe | UnityBundleCapture,
+  signal?: AbortSignal,
+) {
+  const digest = await digestReadableToCompletion(
+    await reader.open(entry, signal),
+    signal,
+    undefined,
+    (chunk) => probe.write(chunk),
+  );
+  if (digest.sha256 !== sha256) throw changed();
+  abortIfNeeded(signal);
+  return digest.bytes;
+}
+
+async function readBuildObjects(
   reader: ArtifactReader,
   entry: ArtifactEntry,
   request: UnityPageRequest,
@@ -67,18 +121,78 @@ async function readObjects(
   const { signal, selection, source } = request;
   if (entry.declaredSize === null) throw changed();
   const probe = new UnityObjectPageProbe(entry.declaredSize, selection);
-  const digest = await digestReadableToCompletion(
-    await reader.open(entry, signal),
+  const size = await readVerified(
+    reader,
+    entry,
+    source.nested?.sha256 ?? source.sha256,
+    probe,
     signal,
-    undefined,
-    (chunk) => probe.write(chunk),
   );
-  if (digest.sha256 !== (source.nested?.sha256 ?? source.sha256))
-    throw changed();
-  abortIfNeeded(signal);
-  const page = probe.finish(digest.bytes, source.objectCount);
+  const page = probe.finish(size, source.objectCount);
   if (page === undefined) throw changed();
+  if (!selection.resolve_external) return page;
+  if (source.externalScope === undefined) throw changed();
+  const batches = probe.externalTargets(source.externalScope);
+  if (batches.length === 0) return page;
+  const targets = await findEntries(
+    reader,
+    request,
+    batches.map(({ path, file }) => ({
+      path,
+      occurrenceId: file.occurrence_id,
+      memberIndex: file.member_index,
+    })),
+  );
+  const budget = new Budget(UNITY_REPRESENTATION_BYTES);
+  for (const batch of batches) {
+    abortIfNeeded(signal);
+    const target = targets.get(batch.path)!;
+    if (target.declaredSize === null) throw changed();
+    const lookup = new UnityObjectPageProbe(target.declaredSize, {
+      batch,
+      budget,
+    });
+    const observed = await readVerified(
+      reader,
+      target,
+      batch.file.sha256,
+      lookup,
+      signal,
+    );
+    if (!lookup.finishTargets(observed)) throw changed();
+  }
   return page;
+}
+
+async function readObjects(
+  reader: ArtifactReader,
+  entry: ArtifactEntry,
+  request: UnityPageRequest,
+  owners: ArtifactResourceOwner[],
+) {
+  const page = await readBuildObjects(reader, entry, request);
+  const sources = request.selection.project_sources;
+  if (!sources || !page.items.some((row) => row.class_id === 114)) return page;
+  const { projectOwnerPaths, compareUnityProject } =
+    await import("../domain/unityProjectComparison.js");
+  const paths = projectOwnerPaths(page);
+  let gameObjects = page.items.filter((row) => row.class_id === 1);
+  const present = new Set(gameObjects.map((row) => row.path_id));
+  const missing = paths.filter((path) => !present.has(path));
+  if (missing.length > 0) {
+    const additional = await readBuildObjects(reader, entry, {
+      ...request,
+      selection: {
+        offset: 0,
+        limit: missing.length,
+        class_ids: [1],
+        path_ids: missing,
+      },
+    });
+    gameObjects = gameObjects.concat(additional.items);
+  }
+  const files = await readUnityProjectFiles(sources, owners, request.signal);
+  return compareUnityProject(page, gameObjects, sources, files);
 }
 
 async function readSelected(
@@ -106,21 +220,14 @@ async function readSelected(
         )
       : new UnityFsArtifactReader(path, admitted);
   owners.push({ kind: "reader", reader: root, resource: path });
-  const entry = await findOccurrence(root, request);
+  const entry = (await findEntries(root, request, [source])).get(source.path)!;
   let result: UnityObjectPage;
   if (source.nested === undefined)
-    result = await readObjects(root, entry, request);
+    result = await readObjects(root, entry, request, owners);
   else {
     if (entry.declaredSize === null) throw changed();
     const capture = new UnityBundleCapture(entry.declaredSize);
-    const digest = await digestReadableToCompletion(
-      await root.open(entry, signal),
-      signal,
-      undefined,
-      (chunk) => capture.write(chunk),
-    );
-    if (digest.sha256 !== source.sha256) throw changed();
-    abortIfNeeded(signal);
+    await readVerified(root, entry, source.sha256, capture, signal);
     const bytes = capture.finish();
     if (bytes === undefined) throw changed();
     const header = parseUnityFsHeader(bytes, bytes.length);
@@ -134,22 +241,19 @@ async function readSelected(
       ),
     });
     owners.push({ kind: "reader", reader: nested, resource: source.path });
-    let selected: ArtifactEntry | undefined;
-    for await (const member of nested.entries(signal)) {
-      const meta = member.formatMetadata;
-      if (meta?.kind !== "unityfs-entry" || meta.index !== source.nested.index)
-        continue;
-      if (
-        member.kind !== "file" ||
-        (meta.flags & 4) === 0 ||
-        meta.source_path !== source.nested.path
-      )
-        throw changed();
-      selected = member;
-      break;
-    }
-    if (selected === undefined) throw changed();
-    result = await readObjects(nested, selected, request);
+    const selected = await findEntries(nested, request, [
+      {
+        path: source.nested.path,
+        occurrenceId: source.occurrenceId,
+        memberIndex: source.nested.index,
+      },
+    ]);
+    result = await readObjects(
+      nested,
+      selected.get(source.nested.path)!,
+      request,
+      owners,
+    );
   }
   await file.readSelectedPath(signal);
   return result;

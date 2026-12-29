@@ -1287,8 +1287,18 @@ Two inventory collections require a caller-selected file. The
 re-reads a verified SerializedFile inside an APK or UnityFS bundle. The
 caller supplies the root's absolute `artifact_path`, the `occurrence_id` and,
 for a bundle within an APK, the `member_index`. Optional `class_ids` and
-`path_ids` narrow the object table before paging. A changed digest prevents
-delivery. The other collection, `format_record_headers`, pages the per-record headers a
+`path_ids` narrow the object table before paging. Set `resolve_external: true`
+to [trace pointers to other SerializedFiles](../unityfs.md#trace-an-external-script-reference)
+in the same container. Each external link keeps both IDs and reports
+`external.status`. A changed source or target digest prevents delivery.
+Set `decode_fields: true` for [MonoBehaviour fields](../unityfs.md#read-monobehaviour-fields).
+Check `script_fields.status` independently of link resolution and prefix
+coverage. Without a TypeTree, values remain unknown.
+With `resolve_external: true`, pass `project_sources` to
+[compare a scene with the build](../unityfs.md#compare-a-scene-with-the-build).
+Check `project_comparison.status` and the digests in `project_files` before
+using source candidates. Scene and asset values describe the selected files.
+The other collection, `format_record_headers`, pages the per-record headers a
 root artifact retains only a window of inline, such as a systemd journal's
 object headers past the first 32. The caller names the root file in the view's
 required absolute `artifact_path`; Evidence's subject path is display metadata and never

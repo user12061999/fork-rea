@@ -1,6 +1,7 @@
 import { completeSummaryView, selectedReportView } from "./analysisViewBase.js";
 import {
   analysisViewInputError,
+  analysisViewPageTooLarge,
   invalidAnalysisView,
 } from "./analysisViewErrors.js";
 import { viewParentIdentity } from "./viewParentIdentity.js";
@@ -21,7 +22,12 @@ import {
   type ArtifactFormatMetadata,
 } from "../artifactFormatMetadata.js";
 import { unityObjectRecordSchema } from "../unityObjectPage.js";
-import { unityPathIdSchema } from "../unityAsset.js";
+import { unityProjectSourcesSchema } from "../unityProject.js";
+import type {
+  UnityExternalScope,
+  UnityExternalTarget,
+} from "../unityExternalReferences.js";
+import { unityPathIdSchema, type UnityAsset } from "../unityAsset.js";
 import { prefixedDigestSchema } from "../digests.js";
 import { absoluteLocalPathStringSchema } from "../localPath.js";
 import type { ArtifactOccurrence } from "../artifactGraph.js";
@@ -32,6 +38,7 @@ import type { AnalysisError } from "../analysisErrorBase.js";
 import { sortedPrefix, uniqueSorted } from "../canonicalOrdering.js";
 import { err, ok, type Result } from "../result.js";
 import {
+  hasCompleteInventoryCoverage,
   validateArtifactInventorySubject,
   parseArtifactInspectionInventoryResult,
   parseArtifactInventoryResult,
@@ -87,6 +94,23 @@ const unityView = z.strictObject({
     ),
   occurrence_id: prefixedDigestSchema("occ"),
   member_index: z.uint32().optional(),
+  project_sources: unityProjectSourcesSchema
+    .optional()
+    .describe(
+      "Compare MonoBehaviours to a selected Unity scene, script .cs.meta files and optional prefab or .asset paths with adjacent .meta files. Requires resolve_external: true. Project values are separate from build data.",
+    ),
+  decode_fields: z
+    .boolean()
+    .optional()
+    .describe(
+      "Set true to read supported top-level MonoBehaviour fields from the embedded TypeTree. Check script_fields.status. A missing tree leaves values unknown. Use resolve_external separately for script names.",
+    ),
+  resolve_external: z
+    .boolean()
+    .optional()
+    .describe(
+      "Set true to trace external pointers one hop to an exact relative path in the same container. Check links[].external.status. Omitted or false keeps only the reference IDs.",
+    ),
   class_ids: z
     .array(z.int32())
     .optional()
@@ -193,14 +217,109 @@ export interface UnityObjectSource {
   readonly sha256: string;
   readonly objectCount: number;
   readonly nested: { index: number; path: string; sha256: string } | undefined;
+  readonly externalScope?: UnityExternalScope;
   readonly expandedBytes: number | undefined;
   readonly zipMembers: number | undefined;
+}
+
+function countedTarget(
+  occurrence_id: string,
+  sha256: string | undefined,
+  asset: UnityAsset | undefined,
+  member_index?: number,
+): UnityExternalTarget | undefined {
+  if (
+    sha256 === undefined ||
+    asset?.kind !== "serialized-file" ||
+    asset.objects.status !== "counted"
+  )
+    return undefined;
+  return {
+    file: {
+      occurrence_id,
+      sha256,
+      ...(member_index === undefined ? {} : { member_index }),
+    },
+    objectCount: asset.objects.total,
+  };
+}
+
+function unityExternalScope(
+  source: InventorySource,
+  occurrence: ArtifactOccurrence,
+  nested: UnityObjectSource["nested"],
+): UnityExternalScope {
+  const { inventory } = source;
+  const complete = hasCompleteInventoryCoverage(inventory, "container-entries");
+  if (
+    nested !== undefined &&
+    occurrence.unity_asset?.kind === "unityfs-header"
+  ) {
+    const bundle = occurrence.unity_asset.bundle!;
+    return {
+      path: nested.path,
+      complete:
+        complete &&
+        bundle.directory_status === "complete" &&
+        bundle.failure === undefined &&
+        bundle.node_count === bundle.members.length,
+      *files(paths) {
+        for (const member of bundle.members) {
+          if (!paths.has(member.path) || (member.flags & 1) !== 0) continue;
+          const target =
+            (member.flags & 4) !== 0
+              ? countedTarget(
+                  occurrence.occurrence_id,
+                  member.sha256,
+                  member.inspection,
+                  member.index,
+                )
+              : undefined;
+          yield { path: member.path, target };
+        }
+      },
+    };
+  }
+  return {
+    path: occurrence.logical_path,
+    complete,
+    *files(paths) {
+      for (const row of inventory.occurrences) {
+        if (
+          !paths.has(row.logical_path) ||
+          row.entry_kind !== "file" ||
+          row.parent_occurrence_id !== occurrence.parent_occurrence_id
+        )
+          continue;
+        const index =
+          row.artifact_id === null
+            ? undefined
+            : nodesById(source).get(row.artifact_id);
+        const target =
+          !row.encrypted &&
+          row.hash_status === "verified" &&
+          index !== undefined
+            ? countedTarget(
+                row.occurrence_id,
+                inventory.nodes[index]?.sha256,
+                row.unity_asset,
+              )
+            : undefined;
+        yield { path: row.logical_path, target };
+      }
+    },
+  };
 }
 
 export const unityObjectPageSource = (
   parent: AnalysisViewParent,
   view: z.output<typeof unityView>,
 ): Result<UnityObjectSource, AnalysisError> => {
+  if (view.project_sources !== undefined && !view.resolve_external)
+    return invalidAnalysisView(
+      "Set resolve_external to true for project_sources to compare verified external MonoScript names, or omit project_sources.",
+      "resolve_external",
+    );
   if (
     parent.operation !== "inventory_artifact" &&
     parent.operation !== "inspect_artifact"
@@ -268,6 +387,9 @@ export const unityObjectPageSource = (
     sha256: node.sha256,
     objectCount: file.objects.total,
     nested,
+    ...(view.resolve_external
+      ? { externalScope: unityExternalScope(parsed.value, occurrence, nested) }
+      : {}),
     expandedBytes: inventory.effectiveLimits?.expanded_bytes,
     zipMembers: inventory.effectiveLimits?.zip?.member_count,
   });
@@ -522,6 +644,27 @@ export const projectArtifactInventoryView = (
     limitations,
     unknowns: [
       "Inventory does not establish application runtime behavior or complete format-specific analysis.",
+      ...(view.kind === "inventory" &&
+      view.collection === "unity_objects" &&
+      view.project_sources !== undefined
+        ? [
+            "Project candidates depend on matching GameObject and script names within the selected files. Project values and GUIDs do not establish build identity, prefab overrides or runtime behavior. File indices refer to project_files.",
+          ]
+        : []),
+      ...(view.kind === "inventory" &&
+      view.collection === "unity_objects" &&
+      view.decode_fields
+        ? [
+            "MonoBehaviour fields describe serialized values only. Check script_fields.status for each component. Missing TypeTrees and unread fields leave values unknown.",
+          ]
+        : []),
+      ...(view.kind === "inventory" &&
+      view.collection === "unity_objects" &&
+      view.resolve_external
+        ? [
+            "External matches are inferred from a unique relative path and PathID in this container. They do not verify GUIDs, other containers or runtime binding.",
+          ]
+        : []),
       ...(inventory.coverage.status === "unknown"
         ? [ARTIFACT_INVENTORY_VIEW_CAVEATS.unknownTraversal]
         : []),
@@ -592,6 +735,10 @@ export const projectArtifactInventoryView = (
     );
   }
   const pageDetails = {
+    ...(view.collection === "unity_objects" &&
+    parent.formatRecordPage?.project_files !== undefined
+      ? { project_files: parent.formatRecordPage.project_files }
+      : {}),
     manifest: inventory.manifest,
     inventory_evidence_ids: [...evidenceIds],
     source_complete: inventory.complete,
@@ -637,7 +784,28 @@ export const projectArtifactInventoryView = (
           pageContext,
         ),
       );
-      if (!selected.ok) return selected;
+      if (!selected.ok)
+        return view.resolve_external ||
+          view.decode_fields ||
+          view.project_sources !== undefined
+          ? analysisViewPageTooLarge(
+              parent.evidenceId,
+              "One expanded Unity object exceeds the analysis-view page allowance.",
+              {
+                facet: view.collection,
+                narrowing:
+                  "Omit " +
+                  [
+                    view.resolve_external && "resolve_external",
+                    view.decode_fields && "decode_fields",
+                    view.project_sources && "project_sources",
+                  ]
+                    .filter(Boolean)
+                    .join(" and ") +
+                  " to read the source row and its reference IDs. Extract the member to inspect data that exceeds one page.",
+              },
+            )
+          : selected;
       return inventoryPage({
         rows: selected.value.rows,
         total: page.total,
@@ -838,17 +1006,21 @@ const exactCandidates = (
   return undefined;
 };
 
+const nodesById = (source: InventorySource) =>
+  (source.nodeIndex ??= identityIndex(
+    source.inventory.nodes,
+    (row) => row.artifact_id,
+  ));
+
 const nodeIndices = (
   source: InventorySource,
   ids: string[] | undefined,
 ): number[] | undefined => {
   if (ids === undefined) return undefined;
   if (ids.length === 0) return [];
-  const byId = (source.nodeIndex ??= identityIndex(
-    source.inventory.nodes,
-    (row) => row.artifact_id,
-  ));
-  return indicesForValues(ids, byId).sort((left, right) => left - right);
+  return indicesForValues(ids, nodesById(source)).sort(
+    (left, right) => left - right,
+  );
 };
 
 const selectFields = <Row extends object>(

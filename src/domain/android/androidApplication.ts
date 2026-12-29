@@ -145,7 +145,7 @@ export const projectAndroidInventory = (
     ...(unityAssets.length === 0
       ? []
       : [
-          "Check UnityFS layout_status and bundle.directory_status before interpreting members. Object counts describe declarations. Use the source inventory with the unity_objects view for names, sizes and local references. Missing observations and unknown counts do not establish absence.",
+          "Check UnityFS layout_status and bundle.directory_status before interpreting members. Object counts describe declarations. Use the source inventory with the unity_objects view for names, sizes and local references. Set resolve_external on that view to trace script references in the same container and decode_fields for MonoBehaviour values when a TypeTree is present. Missing observations and unknown counts do not establish absence.",
         ]),
     "Bridge candidates are path-based hypotheses, not decoded JNI declarations or observed runtime calls.",
     "A bridge basis is inferred from the native path and is repeated for every managed component.",

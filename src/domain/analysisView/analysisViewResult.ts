@@ -3,6 +3,7 @@ import { bundleComparisonPageViewResultSchema } from "./bundleComparisonView.js"
 import { nativeInventoryOperationSchema } from "../native/nativeInventory.js";
 import type { NativeObservationOperation } from "../native/nativeOperations.js";
 import { z } from "zod";
+import { unityProjectFilesSchema } from "../unityProject.js";
 import { fileStringsPageViewResultSchema } from "./summarySchemas/fileStringsSummarySchema.js";
 import { SHARED_VIEW_PARENT_OPERATIONS } from "./retainedViewOperations.js";
 import { retainedSummaryViewResultSchema } from "./retainedSummaryViewResults.js";
@@ -778,6 +779,7 @@ export const analysisViewResultSchema = z.discriminatedUnion("kind", [
     inventory_evidence_ids: z.array(prefixedDigestSchema("ev")).min(1),
     source_complete: z.boolean(),
     items: artifactInventoryItemsSchema,
+    project_files: unityProjectFilesSchema.exactOptional(),
     byte_limited: z.literal(true).optional(),
     ...viewResultBase,
   }),

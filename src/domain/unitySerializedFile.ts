@@ -10,7 +10,12 @@ import {
 import { err, ok, type Result } from "./result.js";
 import { decodeUtf8PreservingBomOrNull } from "./strictUtf8.js";
 import {
+  readUnityBehaviourLayout,
+  type UnityBehaviourLayout,
+} from "./unityBehaviourFields.js";
+import {
   unityInspectionIssue,
+  type UnityExternalDeclaration,
   type UnitySerializedInspection,
 } from "./unityAsset.js";
 import {
@@ -165,6 +170,13 @@ export interface UnityObjectTable {
   readonly engineVersion: string;
   readonly pathId: (i: number) => bigint;
   readonly classId: (i: number) => number;
+  readonly behaviourLayout: (
+    typeIndex: number,
+    budget: Budget,
+  ) => UnityBehaviourLayout | undefined;
+  readonly externals: (
+    ids: ReadonlySet<number>,
+  ) => ReadonlyMap<number, Result<UnityExternalDeclaration | undefined, Issue>>;
   readonly row: (i: number) => {
     index: number;
     path_id: string;
@@ -174,6 +186,104 @@ export interface UnityObjectTable {
     byte_offset: number;
     byte_size: number;
   };
+}
+
+function metadataCursor(reader: BinaryReader, start: number) {
+  let cursor = start;
+  const take = (length: number, field: string) => {
+    const at = cursor;
+    reader.range(at, length, field);
+    cursor += length;
+    return at;
+  };
+  const count = (stride: number, field: string) => {
+    const offset = take(4, field);
+    const value = reader.i32(offset);
+    if (value < 0 || value * stride > reader.bytes.length - cursor)
+      throw malformedInput(
+        format,
+        "SerializedFile count exceeds its metadata extent.",
+        { field, offset },
+      );
+    return value;
+  };
+  return {
+    take,
+    count,
+    position: () => cursor,
+    align: (field: string) => take((4 - (cursor % 4)) % 4, field),
+  };
+}
+
+function readExternals(
+  reader: BinaryReader,
+  start: number,
+  ids: ReadonlySet<number>,
+) {
+  const results = new Map<
+    number,
+    Result<UnityExternalDeclaration | undefined, Issue>
+  >();
+  if (ids.size === 0) return results;
+  const { count, take, position, align } = metadataCursor(reader, start);
+  const skipString = (field: string) => {
+    const offset = position();
+    const end = reader.bytes.indexOf(0, offset);
+    if (end < 0)
+      throw malformedInput(format, "Unterminated Unity file identifier.", {
+        field,
+        offset,
+      });
+    return take(end - offset + 1, field);
+  };
+  const string = (offset: number, after: number, field: string) => {
+    const value = decodeUtf8PreservingBomOrNull(
+      reader.bytes.subarray(offset, after - 1),
+    );
+    if (value === null)
+      throw malformedInput(
+        format,
+        "Invalid UTF-8 in a Unity file identifier.",
+        { field, offset },
+      );
+    return value;
+  };
+  try {
+    const scripts = count(12, "script_count");
+    if (scripts > 0) {
+      take(4, "script_file_index");
+      align("script_alignment");
+      take(scripts * 12 - 4, "script_types");
+    }
+    const total = count(22, "external_count");
+    for (const id of ids)
+      if (id < 1 || id > total) results.set(id, ok(undefined));
+    for (let id = 1; id <= total && results.size < ids.size; id++) {
+      const prefixStart = skipString("external_prefix");
+      const at = take(20, "external_identifier");
+      const pathStart = skipString("external_path");
+      if (!ids.has(id)) continue;
+      try {
+        const prefix = string(prefixStart, at, "external_prefix");
+        const path = string(pathStart, position(), "external_path");
+        results.set(
+          id,
+          ok({
+            path,
+            guid_hex: reader.bytes.subarray(at, at + 16).toString("hex"),
+            type: reader.i32(at + 16),
+            ...(prefix === "" ? {} : { prefix }),
+          }),
+        );
+      } catch (cause) {
+        results.set(id, err(issue(cause)));
+      }
+    }
+  } catch (cause) {
+    const failure = err(issue(cause));
+    for (const id of ids) if (!results.has(id)) results.set(id, failure);
+  }
+  return results;
 }
 
 type TableSink = (table: UnityObjectTable) => void;
@@ -199,27 +309,13 @@ function readObjects(
   budget: Budget,
   onTable: TableSink | undefined,
 ): SerializedFile["objects"] {
-  let cursor = start;
-  const take = (length: number, field: string) => {
-    const at = cursor;
-    reader.range(at, length, field);
-    cursor += length;
-    return at;
-  };
-  const count = (stride: number, field: string) => {
-    const offset = take(4, field);
-    const value = reader.i32(offset);
-    if (value < 0 || value * stride > reader.bytes.length - cursor)
-      throw malformedInput(
-        format,
-        "SerializedFile count exceeds its metadata extent.",
-        { field, offset },
-      );
-    return value;
-  };
+  const { take, count, position, align } = metadataCursor(reader, start);
   const mark = budget.used;
   try {
     const types = new Int32Array(count(23, "type_count"));
+    const trees =
+      tree && onTable !== undefined ? new Uint32Array(types.length) : undefined;
+    const nodeBytes = version >= 19 ? 32 : 24;
     for (let i = 0; i < types.length; i++) {
       const at = take(23, "type");
       const id = reader.i32(at);
@@ -231,7 +327,7 @@ function readObjects(
         });
       if (id === 114) take(16, "script_id");
       if (!tree) continue;
-      const nodeBytes = version >= 19 ? 32 : 24;
+      if (trees !== undefined) trees[i] = position();
       const nodes = count(nodeBytes, "tree_node_count");
       const strings = count(1, "tree_string_bytes");
       take(nodes * nodeBytes + strings, "type_tree");
@@ -241,8 +337,8 @@ function readObjects(
     const wide = version === 22;
     const stride = wide ? 24 : 20;
     const total = count(stride, "object_count");
-    if (total > 0) take((4 - (cursor % 4)) % 4, "object_alignment");
-    const first = cursor;
+    if (total > 0) align("object_alignment");
+    const first = position();
     const typeIndex = (at: number) => reader.i32(at + stride - 4);
     const startOffset = (at: number) => reader.word(at + 8, wide ? 64 : 32);
     const byteSize = (at: number) => reader.u32(at + stride - 8);
@@ -288,6 +384,16 @@ function readObjects(
         engineVersion,
         pathId,
         classId,
+        behaviourLayout: (index, budget) =>
+          trees === undefined
+            ? undefined
+            : readUnityBehaviourLayout(
+                reader,
+                trees[index]!,
+                nodeBytes,
+                budget,
+              ),
+        externals: (ids) => readExternals(reader, position(), ids),
         row: (index) => {
           const at = first + index * stride;
           const class_id = classId(index);

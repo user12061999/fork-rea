@@ -1181,3 +1181,28 @@ analysis-view page budget. Follow `coverage.next_offset` when fewer rows fit
 than requested. A field beyond the prefix reports `payload_status: "limit"`
 and preserves table identity and size. These buffers have no runtime override.
 Extract the member for further inspection when a field exceeds the prefix.
+
+With `resolve_external: true`, the view reads each selected target file
+once per page and checks the entire target object table for duplicate PathIDs.
+Target prefixes share a separate 64 MiB working allowance across the page.
+If a prefix does not fit, a unique match retains its object index and class
+with `payload_status: "limit"`. Query the target file directly with that
+`path_id` in `path_ids` to give it its own page. External declarations and
+target names count toward the analysis-view page size. Omit `resolve_external`
+to read just the source row if its expanded links exceed the page allowance.
+
+With `decode_fields: true`, MonoBehaviour layouts and field records share
+the source page's 64 MiB working allowance. Each object still uses the
+same 64 KiB prefix. For `script_fields.status: "limit"`, check `detail`,
+select the individual PathID for a fresh page allowance, or extract the
+member to examine data beyond the prefix. If one expanded row exceeds the
+view allowance, omit `decode_fields` to read the built-in fields and links.
+An absent TypeTree cannot be restored by changing a limit.
+
+With `project_sources`, the selected scene, script metadata, assets and their
+metadata share a 16 MiB input allowance. File records and indexed source
+data each have a 64 MiB working allowance. Each YAML mapping reserves 128
+bytes per input UTF-16 code unit against 64 MiB. Select fewer project files
+or a smaller text scene when these limits apply. For a large comparison,
+use a single PathID and select only the assets it references. Omit
+`project_sources` to read the build on its own. These allowances are fixed.

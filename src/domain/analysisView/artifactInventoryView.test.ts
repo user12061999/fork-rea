@@ -12,10 +12,14 @@ import {
   type ArtifactInventoryResult,
 } from "../artifactGraph.js";
 import { freezeJsonSnapshot } from "../immutableJson.js";
+import { projectAnalysisError } from "../analysisErrorProjection.js";
+import type { UnityObjectRecord } from "../unityObjectPage.js";
+import { resolve } from "node:path";
 import { analysisViewRequestSchema } from "./analysisViewRequest.js";
 import {
   artifactInventoryViewRequestSchema,
   projectArtifactInventoryView,
+  unityObjectPageSource,
 } from "./artifactInventoryView.js";
 import type { AnalysisViewParent } from "./analysisViewParent.js";
 import { changedEvidenceSubject } from "../../../tests/fixtures/evidenceSubject.js";
@@ -116,6 +120,125 @@ const page = (source: AnalysisViewParent, view: unknown) => {
   return result.value;
 };
 afterEach(() => vi.restoreAllMocks());
+
+function unityInventory() {
+  const inventory = freshInventory();
+  const root = inventory.occurrences[0]!;
+  const file = inventory.occurrences[1]!;
+  root.artifact_format = "unityfs";
+  inventory.nodes.find((n) => n.artifact_id === root.artifact_id)!.format =
+    "unityfs";
+  inventory.coverage = { scope: "container-entries", status: "complete" };
+  file.unity_asset = {
+    kind: "serialized-file",
+    format_version: 22,
+    metadata_size: 256,
+    data_offset: 304,
+    endianness: "little",
+    engine_version: "2021.3.32f1",
+    target_platform: 13,
+    type_tree: false,
+    objects: {
+      status: "counted",
+      total: 2,
+      by_class: [{ class_id: 1, class_name: "GameObject", count: 2 }],
+    },
+  };
+  inventory.manifest = {
+    ...fixtureManifest(inventory),
+    root_format: "unityfs",
+  };
+  const source = {
+    ...parent(inventory),
+    subject: changedEvidenceSubject(carrier.subject, {
+      format: "unityfs",
+      architecture: null,
+    }),
+  };
+  const view = {
+    kind: "inventory",
+    collection: "unity_objects",
+    occurrence_id: file.occurrence_id,
+    resolve_external: true,
+    artifact_path: resolve("scene.bundle"),
+    offset: 0,
+    limit: 2,
+  } as const;
+  return { source, inventory, view };
+}
+
+it("requires both a complete inventory and complete entry coverage for an external file match", () => {
+  for (const state of ["complete", "partial", "unknown", "root"]) {
+    const { source, inventory, view } = unityInventory();
+    if (state === "partial") inventory.manifest.occurrence_count++;
+    if (state === "unknown") inventory.coverage.status = "unknown";
+    if (state === "root") inventory.coverage.scope = "root";
+    const selected = unityObjectPageSource(source, view);
+    if (!selected.ok) throw selected.error;
+    expect(selected.value.externalScope?.complete).toBe(state === "complete");
+  }
+});
+
+it("charges repeated external names to each delivered object and gives a usable recovery for a single oversized row", () => {
+  const { source, view } = unityInventory();
+  const link: UnityObjectRecord["links"][number] = {
+    field: "m_Component",
+    file_id: 1,
+    path_id: "12",
+    resolution: "external",
+    external: {
+      status: "matched",
+      declaration: { path: "sibling", guid_hex: "0".repeat(32), type: 0 },
+      file: { occurrence_id: "occ_" + "a".repeat(64), sha256: "1".repeat(64) },
+      object: {
+        index: 0,
+        class_id: 114,
+        class_name: "MonoBehaviour",
+        name: "x".repeat(60000),
+        payload_status: "read",
+      },
+    },
+  };
+  const row = (index: number, count: number): UnityObjectRecord => ({
+    index,
+    path_id: String(index + 1),
+    type_index: 0,
+    class_id: 1,
+    class_name: "GameObject",
+    byte_offset: 304 + index * 128,
+    byte_size: 128,
+    name: "level",
+    payload_status: "read",
+    links: Array.from({ length: count }, () => link),
+  });
+  const first = page(
+    {
+      ...source,
+      formatRecordPage: { items: [row(0, 10), row(1, 10)], total: 2 },
+    },
+    view,
+  );
+  expect(first).toMatchObject({
+    byte_limited: true,
+    coverage: { examined: 1, total: 2, next_offset: 1 },
+  });
+  const next = page(
+    { ...source, formatRecordPage: { items: [row(1, 10)], total: 2 } },
+    { ...view, offset: first.coverage.next_offset },
+  );
+  expect(next).toMatchObject({
+    items: [{ index: 1 }],
+    coverage: { examined: 1, exhausted: true, next_offset: null },
+  });
+  const oversized = projectArtifactInventoryView(
+    { ...source, formatRecordPage: { items: [row(0, 20)], total: 2 } },
+    artifactInventoryViewRequestSchema.parse(view),
+  );
+  if (oversized.ok) throw new Error("Expected a page budget error");
+  expect(projectAnalysisError(oversized.error).remediation.action).toContain(
+    "Omit resolve_external",
+  );
+});
 
 it("fits sorted archive members to the page budget and resumes without losing rows", () => {
   const inventory = freshInventory();

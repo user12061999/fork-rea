@@ -1,7 +1,10 @@
 import { expect, it } from "vitest";
 import { buildUnitySerializedFile } from "../../tests/fixtures/unitySerializedFile.js";
 import { Budget } from "./budget.js";
-import { UnitySerializedFileProbe } from "./unitySerializedFile.js";
+import {
+  UnitySerializedFileProbe,
+  type UnityObjectTable,
+} from "./unitySerializedFile.js";
 import {
   UNITY_REPRESENTATION_BYTES,
   UNITY_TABLE_BYTES,
@@ -16,6 +19,101 @@ const inspect = (
     probe.write(bytes.subarray(start, start + 17));
   return probe.finish(bytes.length, budget);
 };
+
+function objectTable(bytes: Buffer) {
+  const probe = new UnitySerializedFileProbe(bytes.length);
+  for (const byte of bytes) probe.write(Buffer.from([byte]));
+  let table: UnityObjectTable | undefined;
+  const file = probe.finish(
+    bytes.length,
+    new Budget(UNITY_REPRESENTATION_BYTES),
+    (t) => {
+      table = t;
+    },
+  );
+  expect(file).toMatchObject({
+    kind: "serialized-file",
+    objects: { status: "counted" },
+  });
+  return table!;
+}
+
+it.each([17, 18, 19, 20, 21, 22])(
+  "reads one-based file identifiers after aligned script types in format %i",
+  (version) => {
+    for (const little of [false, true]) {
+      const declaration = {
+        path: "\uFEFFÉtage/杏.assets",
+        prefix: "original",
+        type: -2,
+      };
+      const bytes = buildUnitySerializedFile({
+        version,
+        little,
+        tree: true,
+        types: [114],
+        objects: little ? [0, 0] : [],
+        scriptTypes: [
+          { file: 1, path: -9007199254740995n },
+          { file: -1, path: 8n },
+        ],
+        externals: [
+          { path: "one" },
+          {
+            ...declaration,
+            guid: Buffer.from("00112233445566778899aabbccddeeff", "hex"),
+          },
+        ],
+      });
+      const table = objectTable(bytes);
+      const selected = table.externals(new Set([2, 3]));
+      expect(selected.size).toBe(2);
+      expect(selected.get(2)).toEqual({
+        ok: true,
+        value: { ...declaration, guid_hex: "00112233445566778899aabbccddeeff" },
+      });
+      expect(selected.get(3)).toEqual({ ok: true, value: undefined });
+      expect(table.externals(new Set([1])).get(1)).toEqual({
+        ok: true,
+        value: { path: "one", guid_hex: "0".repeat(32), type: 0 },
+      });
+    }
+  },
+);
+
+it("keeps the object table and earlier declarations when a file identifier is corrupt", () => {
+  const bytes = buildUnitySerializedFile({
+    externals: [{ path: "a.assets" }, { path: "second.assets" }],
+  });
+  const start = bytes.indexOf("second.assets");
+  bytes[start] = 255;
+  const ids = new Set([1, 2]);
+  const result = objectTable(bytes).externals(ids);
+  expect(result.get(1)).toMatchObject({
+    ok: true,
+    value: { path: "a.assets" },
+  });
+  expect(result.get(2)).toMatchObject({
+    ok: false,
+    error: { field: "external_path", reason: "malformed", offset: start },
+  });
+  bytes.writeUInt32BE(start + 6 - 48, 20);
+  expect(objectTable(bytes).externals(ids).get(2)).toMatchObject({
+    ok: false,
+    error: { field: "external_path", reason: "malformed" },
+  });
+  const count = bytes.indexOf("a.assets") - 21 - 4;
+  for (const [offset, field] of [
+    [count, "external_count"],
+    [count - 4, "script_count"],
+  ] as const) {
+    bytes.writeInt32LE(-1, offset);
+    expect(objectTable(bytes).externals(ids).get(1)).toMatchObject({
+      ok: false,
+      error: { field, offset, reason: "malformed" },
+    });
+  }
+});
 
 it.each([17, 18, 19, 20, 21, 22])(
   "reads SerializedFile %i with split headers, type trees and repeated classes",

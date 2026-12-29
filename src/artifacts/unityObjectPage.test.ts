@@ -1,7 +1,16 @@
 import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { buildUnityFs } from "../../tests/fixtures/unityfs.js";
-import { unitySceneFixture } from "../../tests/fixtures/unitySerializedFile.js";
+import {
+  buildUnityFs,
+  type UnityFsMember,
+} from "../../tests/fixtures/unityfs.js";
+import {
+  buildUnitySerializedFile,
+  unityGameObject,
+  unityPointer,
+  unitySceneFixture,
+  unityString,
+} from "../../tests/fixtures/unitySerializedFile.js";
 import { createTestTempFile } from "../../tests/fixtures/temporaryDirectory.js";
 import {
   artifactIdForContent,
@@ -18,9 +27,11 @@ import {
 } from "./unityObjectPage.js";
 
 const sha = (data: Buffer) => createHash("sha256").update(data).digest("hex");
-async function request(): Promise<UnityPageRequest> {
-  const data = unitySceneFixture();
-  const bytes = buildUnityFs([{ path: "level0", flags: 4, data }]);
+async function request(
+  data = unitySceneFixture(),
+  members: UnityFsMember[] = [],
+): Promise<UnityPageRequest> {
+  const bytes = buildUnityFs([{ path: "level0", flags: 4, data }, ...members]);
   const path = await createTestTempFile(
     "rea-unity-objects-",
     "game.bundle",
@@ -49,6 +60,193 @@ async function request(): Promise<UnityPageRequest> {
     },
   };
 }
+
+async function externalRequest({
+  complete = true,
+  malformed = false,
+  digest,
+  count = 2,
+}: {
+  complete?: boolean;
+  malformed?: boolean;
+  digest?: string;
+  count?: number;
+} = {}): Promise<UnityPageRequest> {
+  const path = "scripts.assets";
+  const scene = buildUnitySerializedFile({
+    types: [1],
+    objects: [0],
+    payloads: [
+      unityGameObject("root", [
+        unityPointer(1n),
+        unityPointer(2n, 1),
+        unityPointer(2n, 2),
+        unityPointer(1n, 1),
+      ]),
+    ],
+    externals: [{ path }, { path, type: 2 }],
+  });
+  if (malformed) scene[scene.indexOf(path)] = 255;
+  const data = buildUnitySerializedFile({
+    types: [115],
+    objects: [0, 0],
+    payloads: [unityString(""), unityString("Example")],
+  });
+  const input = await request(scene, [{ path, flags: 4, data }]);
+  const occurrence_id = occurrenceIdForLocation({
+    rootArtifactId: input.source.rootArtifactId,
+    logicalPath: path,
+    entryKind: "file",
+  });
+  return {
+    ...input,
+    selection: { ...input.selection, resolve_external: true },
+    source: {
+      ...input.source,
+      objectCount: 1,
+      externalScope: {
+        path: "level0",
+        complete,
+        files: () => [
+          {
+            path,
+            target: {
+              file: { occurrence_id, sha256: digest ?? sha(data) },
+              objectCount: count,
+            },
+          },
+        ],
+      },
+    },
+  };
+}
+
+it("reads a target once for repeated objects and declarations, preserving the original FileIDs", async () => {
+  const input = await externalRequest();
+  const open = vi.spyOn(UnityFsArtifactReader.prototype, "open");
+  try {
+    const page = await readUnityObjectPage(input);
+    expect(open.mock.calls.map(([entry]) => entry.path)).toEqual([
+      "level0",
+      "scripts.assets",
+    ]);
+    expect(page.items[0]?.links).toMatchObject([
+      { resolution: "local", target_index: 0 },
+      {
+        file_id: 1,
+        external: {
+          status: "matched",
+          declaration: { type: 0 },
+          object: { index: 1, name: "Example" },
+        },
+      },
+      {
+        file_id: 2,
+        external: {
+          status: "matched",
+          declaration: { type: 2 },
+          object: { index: 1, name: "Example" },
+        },
+      },
+      {
+        file_id: 1,
+        external: { status: "matched", object: { index: 0, name: "" } },
+      },
+    ]);
+    open.mockClear();
+    const plain = await readUnityObjectPage({
+      ...input,
+      selection: { ...input.selection, resolve_external: false },
+    });
+    expect(plain.items[0]?.links[1]).not.toHaveProperty("external");
+    expect(open).toHaveBeenCalledTimes(1);
+  } finally {
+    open.mockRestore();
+  }
+});
+
+it("skips targets under incomplete coverage and isolates a corrupt declaration from valid links", async () => {
+  const open = vi.spyOn(UnityFsArtifactReader.prototype, "open");
+  try {
+    for (const [options, expected] of [
+      [
+        { complete: false },
+        { status: "incomplete_scope", declaration: { path: "scripts.assets" } },
+      ],
+      [
+        { malformed: true },
+        {
+          status: "invalid_table",
+          failure: { field: "external_path", reason: "malformed" },
+        },
+      ],
+    ] as const) {
+      const page = await readUnityObjectPage(await externalRequest(options));
+      expect(page.items[0]?.links[0]).toMatchObject({
+        resolution: "local",
+        target_index: 0,
+      });
+      expect(page.items[0]?.links[1]).toMatchObject({
+        resolution: "external",
+        external: expected,
+      });
+      expect(page.items[0]?.links[2]?.external?.status).toBe(
+        expected.status === "invalid_table" ? "matched" : "incomplete_scope",
+      );
+    }
+    expect(open.mock.calls.map(([entry]) => entry.path)).toEqual([
+      "level0",
+      "level0",
+      "scripts.assets",
+    ]);
+  } finally {
+    open.mockRestore();
+  }
+});
+
+it("does not publish a page if the target digest or object count differs, or a target read is cancelled", async () => {
+  const resources = new ArtifactResourceScope();
+  const observe = vi.fn();
+  for (const options of [{ digest: "f".repeat(64) }, { count: 1 }]) {
+    await expect(
+      readUnityObjectPage(
+        { ...(await externalRequest(options)), resources },
+        observe,
+      ),
+    ).rejects.toMatchObject({
+      reason: "integrity",
+      integrityCheck: "inventory-node",
+    });
+    expect(resources.hasPending).toBe(false);
+  }
+  const controller = new AbortController();
+  const open = UnityFsArtifactReader.prototype.open;
+  const spy = vi
+    .spyOn(UnityFsArtifactReader.prototype, "open")
+    .mockImplementation(async function (
+      this: UnityFsArtifactReader,
+      entry,
+      signal,
+    ) {
+      const stream = await open.call(this, entry, signal);
+      if (entry.path === "scripts.assets") controller.abort("cancel target");
+      return stream;
+    });
+  try {
+    await expect(
+      readUnityObjectPage(
+        { ...(await externalRequest()), resources, signal: controller.signal },
+        observe,
+      ),
+    ).rejects.toMatchObject({ reason: "cancelled" });
+    expect(observe).not.toHaveBeenCalled();
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(resources.hasPending).toBe(false);
+  } finally {
+    spy.mockRestore();
+    await resources.close();
+  }
+});
 
 it("rejects the correct carrier with the wrong occurrence, member hash or counted total", async () => {
   const input = await request();

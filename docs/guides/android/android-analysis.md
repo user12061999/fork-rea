@@ -840,8 +840,15 @@ shared asset file does not by itself establish membership in the scene.
 To inspect one scene, use its `level` selector with the original inventory
 or inspection Evidence in the [Unity object view](../../unityfs.md#page-unity-objects).
 Choose `class_ids: [1]` for GameObjects and follow local component references
-in the same file. The projection never opens an APK. The object view requires
-the caller to name the APK again so REA can verify its bytes.
+in the same file. For a MonoBehaviour, select `class_ids: [114]` and set
+`resolve_external: true` to [trace its script](../../unityfs.md#trace-an-external-script-reference).
+Check the `m_Script` link for `external.status` equal to `matched` and
+`external.object.class_id` equal to 115 before using its MonoScript name.
+To [read saved fields](../../unityfs.md#read-monobehaviour-fields) on the
+same row, add `decode_fields: true`. A `script_fields.status` of `no_type_tree`
+leaves the component's configuration unknown even when its script has a name.
+The projection never opens an APK. The object view requires the caller to
+name the APK again so REA can verify its bytes.
 
 ## Resource and lifecycle limits
 
