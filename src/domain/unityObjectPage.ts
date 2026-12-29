@@ -39,7 +39,7 @@ import {
   unityPathIdSchema,
   type UnitySerializedInspection,
 } from "./unityAsset.js";
-const linkSchema = z.strictObject({
+export const unityLinkSchema = z.strictObject({
   field: z.enum(["m_Component", "m_GameObject", "m_Script", "script_field"]),
   file_id: z.int32(),
   path_id: unityPathIdSchema,
@@ -65,7 +65,7 @@ export const unityObjectRecordSchema = z.strictObject({
   byte_size: uint32,
   name: z.string().nullable(),
   payload_status: unityPayloadStatusSchema,
-  links: z.array(linkSchema),
+  links: z.array(unityLinkSchema),
   script_fields: unityScriptFieldsSchema.exactOptional(),
   project_comparison: unityProjectComparisonSchema.exactOptional(),
   build_scenes: z.array(z.string()).exactOptional(),

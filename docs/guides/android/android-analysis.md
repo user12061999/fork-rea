@@ -847,6 +847,9 @@ Check the `m_Script` link for `external.status` equal to `matched` and
 To [read saved fields](../../unityfs.md#read-monobehaviour-fields) on the
 same row, add `decode_fields: true`. A `script_fields.status` of `no_type_tree`
 leaves the component's configuration unknown even when its script has a name.
+Add `dependency_graph: true` to [trace the object's dependencies](../../unityfs.md#trace-dependencies-on-an-object-page).
+With `project_sources`, the graph also shows possible scene matches and
+references to selected prefabs. Check each candidate against the build.
 The projection never opens an APK. The object view requires the caller to
 name the APK again so REA can verify its bytes.
 

@@ -22,6 +22,10 @@ import {
   type ArtifactFormatMetadata,
 } from "../artifactFormatMetadata.js";
 import { unityObjectRecordSchema } from "../unityObjectPage.js";
+import {
+  selectUnityGraphPage,
+  type UnityDependencyGraph,
+} from "./unityDependencyGraph.js";
 import { unityProjectSourcesSchema } from "../unityProject.js";
 import type {
   UnityExternalScope,
@@ -94,6 +98,12 @@ const unityView = z.strictObject({
     ),
   occurrence_id: prefixedDigestSchema("occ"),
   member_index: z.uint32().optional(),
+  dependency_graph: z
+    .boolean()
+    .optional()
+    .describe(
+      "Link the returned objects to their components and scripts. Include project_sources for scene and prefab references. Edges point into this page's nodes and identify their evidence row.",
+    ),
   project_sources: unityProjectSourcesSchema
     .optional()
     .describe(
@@ -565,6 +575,79 @@ const sourceFailure = (
   return invalidInventorySource(cause.message);
 };
 
+function selectUnityRows(
+  page: NonNullable<AnalysisViewParent["formatRecordPage"]>,
+  view: z.output<typeof unityView>,
+  evidenceId: string,
+  pageContext: object,
+) {
+  if (view.dependency_graph) {
+    if (!page.items.every((row) => "links" in row))
+      return invalidAnalysisView(
+        "Select a Unity object page to build a dependency graph.",
+      );
+    const files = page.project_files;
+    const scene = view.project_sources?.scene_path;
+    const sceneIndex = files?.findIndex((file) => file.path === scene) ?? -1;
+    const graph = selectUnityGraphPage(
+      page.items.slice(0, view.limit),
+      files && sceneIndex >= 0 ? { files, sceneIndex } : undefined,
+      byteBoundedItemsPageOwner(evidenceId, view.collection, {
+        ...pageContext,
+        dependency_graph: { nodes: [], edges: [] },
+      }),
+    );
+    if (!graph)
+      return analysisViewPageTooLarge(
+        evidenceId,
+        "The Unity dependency graph and its source row exceed the analysis-view page allowance.",
+        {
+          facet: view.collection,
+          narrowing:
+            "Omit dependency_graph to read the original links. Select fewer project sources if the row still exceeds the allowance.",
+        },
+      );
+    return ok({
+      ...graph,
+      total: page.total,
+      byte_limited: page.byte_limited === true || graph.byte_limited,
+    });
+  }
+  const selected = selectByteBoundedViewRows(
+    page.items,
+    { offset: 0, limit: view.limit },
+    { project: (row) => row, matches: undefined },
+    byteBoundedItemsPageOwner(evidenceId, view.collection, pageContext),
+  );
+  if (!selected.ok)
+    return view.resolve_external ||
+      view.decode_fields ||
+      view.project_sources !== undefined
+      ? analysisViewPageTooLarge(
+          evidenceId,
+          "One expanded Unity object exceeds the analysis-view page allowance.",
+          {
+            facet: view.collection,
+            narrowing:
+              "Omit " +
+              [
+                view.resolve_external && "resolve_external",
+                view.decode_fields && "decode_fields",
+                view.project_sources && "project_sources",
+              ]
+                .filter(Boolean)
+                .join(" and ") +
+              " to read the source row and its reference IDs. Extract the member to inspect data that exceeds one page.",
+          },
+        )
+      : selected;
+  return ok({
+    rows: selected.value.rows,
+    total: page.total,
+    byte_limited: page.byte_limited === true || selected.value.byte_limited,
+  });
+}
+
 export const projectArtifactInventoryView = (
   parent: AnalysisViewParent,
   view: AdmittedView,
@@ -644,6 +727,13 @@ export const projectArtifactInventoryView = (
     limitations,
     unknowns: [
       "Inventory does not establish application runtime behavior or complete format-specific analysis.",
+      ...(view.kind === "inventory" &&
+      view.collection === "unity_objects" &&
+      view.dependency_graph
+        ? [
+            "The dependency graph covers reported pointers on this page only. Candidate edges are inferred. A null destination retains the pointer status. Use row_index to find the source item's index and coverage.next_offset to continue.",
+          ]
+        : []),
       ...(view.kind === "inventory" &&
       view.collection === "unity_objects" &&
       view.project_sources !== undefined
@@ -751,7 +841,12 @@ export const projectArtifactInventoryView = (
     ...shared,
   };
   const inventoryPage = <Items extends readonly unknown[]>(
-    page: { rows: Items; total: number; byte_limited?: boolean },
+    page: {
+      rows: Items;
+      total: number;
+      byte_limited?: boolean;
+      dependency_graph?: UnityDependencyGraph;
+    },
     matchingTotal = page.total,
   ) =>
     selectedReportView(
@@ -759,6 +854,9 @@ export const projectArtifactInventoryView = (
       view,
       {
         ...pageDetails,
+        ...(page.dependency_graph
+          ? { dependency_graph: page.dependency_graph }
+          : {}),
         ...(page.byte_limited ? { byte_limited: true as const } : {}),
       },
       { rows: page.rows, total: matchingTotal },
@@ -774,43 +872,13 @@ export const projectArtifactInventoryView = (
           " pages require the inventoried root file. This source cannot reopen it. Use an evidence-file source with the parent evidence_id and provide the root in view.artifact_path.",
       );
     if (view.collection === "unity_objects") {
-      const selected = selectByteBoundedViewRows(
-        page.items,
-        { offset: 0, limit: view.limit },
-        { project: (row) => row, matches: undefined },
-        byteBoundedItemsPageOwner(
-          parent.evidenceId,
-          view.collection,
-          pageContext,
-        ),
+      const selected = selectUnityRows(
+        page,
+        view,
+        parent.evidenceId,
+        pageContext,
       );
-      if (!selected.ok)
-        return view.resolve_external ||
-          view.decode_fields ||
-          view.project_sources !== undefined
-          ? analysisViewPageTooLarge(
-              parent.evidenceId,
-              "One expanded Unity object exceeds the analysis-view page allowance.",
-              {
-                facet: view.collection,
-                narrowing:
-                  "Omit " +
-                  [
-                    view.resolve_external && "resolve_external",
-                    view.decode_fields && "decode_fields",
-                    view.project_sources && "project_sources",
-                  ]
-                    .filter(Boolean)
-                    .join(" and ") +
-                  " to read the source row and its reference IDs. Extract the member to inspect data that exceeds one page.",
-              },
-            )
-          : selected;
-      return inventoryPage({
-        rows: selected.value.rows,
-        total: page.total,
-        byte_limited: page.byte_limited === true || selected.value.byte_limited,
-      });
+      return selected.ok ? inventoryPage(selected.value) : selected;
     }
     return inventoryPage({ rows: [...page.items], total: page.total });
   }

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect } from "vitest";
@@ -35,65 +36,69 @@ const pageOf = (input: unknown) => {
   return p;
 };
 
+async function directApkWithExternalLinks() {
+  const scene = buildUnitySerializedFile({
+    little: false,
+    version: 17,
+    types: [1],
+    objects: [0],
+    payloads: [
+      unityGameObject(
+        "root",
+        [
+          unityPointer(7n, 1, false),
+          unityPointer(8n, 1, false),
+          unityPointer(9n, 1, false),
+          unityPointer(9n, 2, false),
+          unityPointer(9n, 3, false),
+          unityPointer(9n, 4, false),
+          unityPointer(9n, 5, false),
+          unityPointer(9n, 6, false),
+          unityPointer(9n, 7, false),
+          unityPointer(9n, 8, false),
+          unityPointer(9n, 9, false),
+          unityPointer(0n, 1, false),
+          unityPointer(1n, 0, false),
+          unityPointer(1n, -1, false),
+        ],
+        false,
+      ),
+    ],
+    externals: [
+      "shared.assets",
+      "absent.assets",
+      "../shared.assets",
+      "archive:/folder/shared.assets",
+      "corrupt.assets",
+      "level1",
+      "Resources/unity_builtin_extra",
+      "duplicate.assets",
+    ].map((path) => ({ path })),
+  });
+  const assets = buildUnitySerializedFile({
+    types: [28],
+    objects: [0, 0, 0],
+    pathIds: [7n, 9n, 7n],
+    payloads: [unityString("A"), unityString("B"), unityString("C")],
+  });
+  return writeApplicationZip("rea-unity-direct-apk-", "App.apk", [
+    { path: "assets/bin/Data/shared.assets", content: assets },
+    { path: "assets/bin/Data/level1", content: scene },
+    { path: "assets/bin/Data/corrupt.assets", content: "short" },
+    {
+      path: "assets/bin/Data/Resources/unity_builtin_extra",
+      content: assets,
+    },
+    { path: "./assets/bin/Data/duplicate.assets", content: assets },
+    { path: "assets/bin/Data/duplicate.assets", content: assets },
+  ]);
+}
+
 cliTest(
   "keeps direct APK external declarations, file identity and distinct unresolved outcomes",
   async ({ cli }) => {
     const root = await createTestTempDirectory("rea-unity-direct-");
-    const scene = buildUnitySerializedFile({
-      little: false,
-      version: 17,
-      types: [1],
-      objects: [0],
-      payloads: [
-        unityGameObject(
-          "root",
-          [
-            unityPointer(7n, 1, false),
-            unityPointer(8n, 1, false),
-            unityPointer(9n, 1, false),
-            unityPointer(9n, 2, false),
-            unityPointer(9n, 3, false),
-            unityPointer(9n, 4, false),
-            unityPointer(9n, 5, false),
-            unityPointer(9n, 6, false),
-            unityPointer(9n, 7, false),
-            unityPointer(9n, 8, false),
-            unityPointer(9n, 9, false),
-            unityPointer(0n, 1, false),
-            unityPointer(1n, 0, false),
-            unityPointer(1n, -1, false),
-          ],
-          false,
-        ),
-      ],
-      externals: [
-        "shared.assets",
-        "absent.assets",
-        "../shared.assets",
-        "archive:/folder/shared.assets",
-        "corrupt.assets",
-        "level1",
-        "Resources/unity_builtin_extra",
-        "duplicate.assets",
-      ].map((path) => ({ path })),
-    });
-    const assets = buildUnitySerializedFile({
-      types: [28],
-      objects: [0, 0, 0],
-      pathIds: [7n, 9n, 7n],
-      payloads: [unityString("A"), unityString("B"), unityString("C")],
-    });
-    const apk = await writeApplicationZip("rea-unity-direct-apk-", "App.apk", [
-      { path: "assets/bin/Data/shared.assets", content: assets },
-      { path: "assets/bin/Data/level1", content: scene },
-      { path: "assets/bin/Data/corrupt.assets", content: "short" },
-      {
-        path: "assets/bin/Data/Resources/unity_builtin_extra",
-        content: assets,
-      },
-      { path: "./assets/bin/Data/duplicate.assets", content: assets },
-      { path: "assets/bin/Data/duplicate.assets", content: assets },
-    ]);
+    const apk = await directApkWithExternalLinks();
     const inspected = await cli.run({
       arguments: ["inspect-artifact", apk, "--detail", "complete", "--json"],
     });
@@ -115,8 +120,40 @@ cliTest(
       artifact_path: apk,
       occurrence_id: id("level1"),
       resolve_external: true,
+      dependency_graph: true,
     });
     expect(result).toMatchObject({
+      dependency_graph: {
+        nodes: [
+          { kind: "build", index: 0 },
+          {
+            kind: "external",
+            index: 1,
+            file: { occurrence_id: id("shared.assets") },
+          },
+          {
+            kind: "external",
+            index: 1,
+            file: { occurrence_id: id("Resources/unity_builtin_extra") },
+          },
+        ],
+        edges: [
+          { to: null, status: "ambiguous_object" },
+          { to: null, status: "missing_object" },
+          { to: 1, status: "matched" },
+          { to: null, status: "missing_file" },
+          { to: null, status: "unsupported_path" },
+          { to: null, status: "unsupported_path" },
+          { to: null, status: "unavailable_file" },
+          { to: null, status: "self_reference" },
+          { to: 2, status: "matched" },
+          { to: null, status: "ambiguous_file" },
+          { to: null, status: "missing_declaration" },
+          { to: null, status: "null" },
+          { from: 0, to: 0, status: "local" },
+          { to: null, status: "invalid" },
+        ],
+      },
       items: [
         {
           links: [
@@ -161,64 +198,104 @@ cliTest(
   },
 );
 
+async function typedScriptBundle() {
+  const script = -9007199254740995n;
+  const name = "globalgamemanagers.assets";
+  const scene = buildUnitySerializedFile({
+    types: [114, 28],
+    trees: [
+      unityBehaviourTree(
+        [1, 222, "priority", 4],
+        [1, 616, "fallback", 12],
+        [2, 222, "m_FileID", 4],
+        [2, 814, "m_PathID", 8],
+      ),
+    ],
+    objects: [0, 1, 0],
+    pathIds: [10n, script, 30n],
+    payloads: [
+      Buffer.concat([
+        unityBehaviour(unityPointer(script, 2)),
+        Buffer.from([5, 0, 0, 0]),
+        unityPointer(12n, 2),
+      ]),
+      unityString("wrong file"),
+      Buffer.concat([
+        unityBehaviour(unityPointer(12n, 2)),
+        Buffer.alloc(4),
+        unityPointer(0n),
+      ]),
+    ],
+    scriptTypes: [{ file: 2, path: script }],
+    externals: [
+      { path: "unrelated.assets" },
+      { path: name, type: 2, guid: Buffer.alloc(16, 0xab) },
+    ],
+  });
+  const scripts = buildUnitySerializedFile({
+    types: [115],
+    objects: [0, 0],
+    pathIds: [12n, script],
+    payloads: [unityString("CameraController"), unityString("SceneController")],
+  });
+  const bundle = buildUnityFs(
+    [
+      { path: name, flags: 4, data: scripts },
+      { path: "level0", flags: 4, data: scene },
+      { path: "other/" + name, flags: 4, data: scene },
+    ],
+    { blockSize: 33, blocksInfoAtEnd: true },
+  );
+  const apk = await writeApplicationZip("rea-unity-siblings-", "App.apk", [
+    { path: "assets/bin/Data/" + name, content: scene },
+    { path: "assets/bin/Data/data.unity3d", content: bundle },
+  ]);
+  const sha256 = createHash("sha256").update(scripts).digest("hex");
+  return { apk, script, name, sha256 };
+}
+function typedScriptGraph(
+  script: bigint,
+  occurrence_id: string,
+  sha256: string,
+) {
+  return {
+    nodes: [
+      { kind: "build", index: 0, path_id: "10" },
+      {
+        kind: "external",
+        index: 1,
+        path_id: String(script),
+        file: { occurrence_id, member_index: 0, sha256 },
+      },
+      {
+        kind: "external",
+        index: 0,
+        name: "CameraController",
+        path_id: "12",
+      },
+      { kind: "build", index: 2, path_id: "30" },
+    ],
+    edges: [
+      { from: 0, to: null, status: "missing", field: "m_GameObject" },
+      { from: 0, to: 1, status: "matched", field: "m_Script" },
+      {
+        from: 0,
+        to: 2,
+        status: "matched",
+        field_name: "fallback",
+        link_index: 2,
+      },
+      { from: 3, to: null, status: "missing" },
+      { from: 3, to: 2, status: "matched", field: "m_Script" },
+      { from: 3, to: null, status: "null", field_name: "fallback" },
+    ],
+  };
+}
 cliTest(
   "traces script and typed field references to the same verified APK bundle sibling via CLI and retained MCP",
   async ({ cli }) => {
     const root = await createTestTempDirectory("rea-unity-external-");
-    const script = -9007199254740995n;
-    const name = "globalgamemanagers.assets";
-    const scene = buildUnitySerializedFile({
-      types: [114, 28],
-      trees: [
-        unityBehaviourTree(
-          [1, 222, "priority", 4],
-          [1, 616, "fallback", 12],
-          [2, 222, "m_FileID", 4],
-          [2, 814, "m_PathID", 8],
-        ),
-      ],
-      objects: [0, 1, 0],
-      pathIds: [10n, script, 30n],
-      payloads: [
-        Buffer.concat([
-          unityBehaviour(unityPointer(script, 2)),
-          Buffer.from([5, 0, 0, 0]),
-          unityPointer(12n, 2),
-        ]),
-        unityString("wrong file"),
-        Buffer.concat([
-          unityBehaviour(unityPointer(12n, 2)),
-          Buffer.alloc(4),
-          unityPointer(0n),
-        ]),
-      ],
-      scriptTypes: [{ file: 2, path: script }],
-      externals: [
-        { path: "unrelated.assets" },
-        { path: name, type: 2, guid: Buffer.alloc(16, 0xab) },
-      ],
-    });
-    const scripts = buildUnitySerializedFile({
-      types: [115],
-      objects: [0, 0],
-      pathIds: [12n, script],
-      payloads: [
-        unityString("CameraController"),
-        unityString("SceneController"),
-      ],
-    });
-    const bundle = buildUnityFs(
-      [
-        { path: name, flags: 4, data: scripts },
-        { path: "level0", flags: 4, data: scene },
-        { path: "other/" + name, flags: 4, data: scene },
-      ],
-      { blockSize: 33, blocksInfoAtEnd: true },
-    );
-    const apk = await writeApplicationZip("rea-unity-siblings-", "App.apk", [
-      { path: "assets/bin/Data/" + name, content: scene },
-      { path: "assets/bin/Data/data.unity3d", content: bundle },
-    ]);
+    const { apk, script, name, sha256 } = await typedScriptBundle();
     const inspected = await cli.run({
       arguments: ["inspect-artifact", apk, "--detail", "complete", "--json"],
     });
@@ -229,7 +306,7 @@ cliTest(
     const { occurrence_id, unity_asset } = occurrence;
     if (unity_asset?.kind !== "unityfs-header")
       throw new Error("Expected a UnityFS header");
-    const sha256 = unity_asset.bundle!.members[0]!.sha256;
+    expect(unity_asset.bundle?.members[0]?.sha256).toBe(sha256);
     const view = {
       kind: "inventory",
       collection: "unity_objects",
@@ -241,13 +318,19 @@ cliTest(
     const parent = join(root, "evidence.json");
     await writeFile(parent, JSON.stringify(inspected.json));
     const read = inspectEvidenceView(cli, parent, join(root, "page.json"));
-    const traced = { ...view, resolve_external: true, decode_fields: true };
+    const traced = {
+      ...view,
+      resolve_external: true,
+      decode_fields: true,
+      dependency_graph: true,
+    };
     const result = await read(traced);
     if (result.kind !== "inventory")
       throw new Error("Expected an inventory page");
     expect(result).toMatchObject({
       parent_evidence_id: parseEvidence(inspected.json).evidence_id,
       coverage: { total: 2, examined: 2, exhausted: true },
+      dependency_graph: typedScriptGraph(script, occurrence_id, sha256),
       items: [
         {
           index: 0,
@@ -324,6 +407,17 @@ cliTest(
       expect(pageOf(mcpPage.structuredContent).items).toEqual(
         result.items.slice(1),
       );
+      expect(pageOf(mcpPage.structuredContent).dependency_graph).toMatchObject({
+        nodes: [
+          { kind: "build", index: 2 },
+          { kind: "external", name: "CameraController" },
+        ],
+        edges: [
+          { row_index: 2 },
+          { row_index: 2, from: 0, to: 1 },
+          { row_index: 2 },
+        ],
+      });
       const plain = await callOk(call, "inspect_analysis_view", {
         source,
         view,
@@ -333,6 +427,9 @@ cliTest(
       );
       expect(pageOf(plain.structuredContent).items[0]).not.toHaveProperty(
         "script_fields",
+      );
+      expect(pageOf(plain.structuredContent)).not.toHaveProperty(
+        "dependency_graph",
       );
     } finally {
       await callOk(call, "close_binary");
@@ -465,66 +562,191 @@ cliTest(
   },
 );
 
+async function sceneWithLevels() {
+  const root = await createTestTempDirectory("rea-unity-comparison-");
+  const path = join(root, "scene.bundle");
+  const scene_path = join(root, "Scene.unity");
+  const script = join(root, "Counter.cs.meta");
+  const prefab = join(root, "Level.prefab");
+  const second = join(root, "Level2.prefab");
+  const guid = "12345678901234567890123456789012";
+  const asset = "a".repeat(32);
+  const other = "b".repeat(32);
+  const header = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
+  await writeFile(
+    scene_path,
+    header +
+      [
+        "--- !u!1 &1000",
+        "GameObject:",
+        "  m_Name: Factory",
+        "  m_Component:",
+        "  - component: {fileID: 1001}",
+        "--- !u!114 &1001",
+        "MonoBehaviour:",
+        "  m_GameObject: {fileID: 1000}",
+        "  m_Enabled: 1",
+        "  m_Script: {fileID: 11500000, guid: " + guid + ", type: 3}",
+        "  rate: 0.40",
+        "  levels:",
+        "  - {fileID: 9007199254740995, guid: " + asset + ", type: 3}",
+        "  - {fileID: 9007199254740995, guid: " + other + ", type: 3}",
+        "  - {fileID: 0}",
+        "  - {fileID: 9007199254740995, guid: " + asset + ", type: 3}",
+        "  self: {fileID: 1001}",
+        "  missing: {fileID: 1000, guid: " + "c".repeat(32) + ", type: 3}",
+        "",
+      ].join("\n"),
+  );
+  await writeFile(script, "fileFormatVersion: 2\nguid: " + guid + "\n");
+  await writeFile(prefab + ".meta", "guid: " + asset + "\n");
+  await writeFile(second + ".meta", "guid: " + other + "\n");
+  await writeFile(
+    second,
+    header + "--- !u!114 &9007199254740995\nMonoBehaviour:\n  count: 60\n",
+  );
+  await writeFile(
+    prefab,
+    header + "--- !u!114 &9007199254740995\nMonoBehaviour:\n  count: 50\n",
+  );
+  const data = buildUnitySerializedFile({
+    types: [1, 114],
+    objects: [0, 1],
+    pathIds: [-9007199254740993n, 44n],
+    payloads: [
+      unityGameObject("Factory", [unityPointer(44n)]),
+      unityBehaviour(unityPointer(5n, 1)),
+    ],
+    externals: [{ path: "scripts.assets" }],
+  });
+  const scripts = buildUnitySerializedFile({
+    types: [115],
+    objects: [0],
+    pathIds: [5n],
+    payloads: [unityString("Counter")],
+  });
+  await writeFile(
+    path,
+    buildUnityFs([
+      { path: "level0", flags: 4, data },
+      { path: "scripts.assets", flags: 4, data: scripts },
+    ]),
+  );
+  return {
+    root,
+    path,
+    scene_path,
+    script,
+    prefab,
+    second,
+    guid,
+    asset,
+    header,
+  };
+}
+const sceneGraph = {
+  nodes: [
+    { kind: "build", path_id: "44", index: 1 },
+    { kind: "build", path_id: "-9007199254740993", index: 0 },
+    { kind: "external", name: "Counter" },
+    { kind: "scene", file_index: 0, file_id: "1001" },
+    { kind: "scene", file_index: 0, file_id: "1000" },
+    { kind: "script", file_index: 1, file_id: "11500000" },
+    { kind: "prefab", file_index: 2, file_id: "9007199254740995" },
+    { kind: "prefab", file_index: 4, file_id: "9007199254740995" },
+  ],
+  edges: [
+    {
+      kind: "build",
+      from: 0,
+      to: 1,
+      field: "m_GameObject",
+      status: "local",
+    },
+    {
+      kind: "build",
+      from: 0,
+      to: 2,
+      field: "m_Script",
+      status: "matched",
+    },
+    { kind: "candidate", from: 0, to: 3, row_index: 1 },
+    { kind: "scene", from: 3, to: 4, field: "m_GameObject" },
+    { kind: "scene", from: 3, to: 5, field: "m_Script" },
+    {
+      kind: "reference",
+      from: 3,
+      to: 6,
+      field: "levels",
+      field_index: 1,
+      reference_index: 0,
+    },
+    { from: 3, to: 7, reference_index: 1 },
+    { from: 3, to: null, reference_index: 2, status: "null" },
+    { from: 3, to: 6, reference_index: 3 },
+    { from: 3, to: 3, field: "self", status: "local" },
+    { from: 3, to: null, field: "missing", status: "unselected" },
+  ],
+};
+function sceneComparison(guid: string, asset: string) {
+  return [
+    {
+      path_id: "44",
+      script_fields: { status: "no_type_tree" },
+      project_comparison: {
+        status: "candidate",
+        game_object: "Factory",
+        component_file_id: "1001",
+        game_object_file_id: "1000",
+        script_guid: guid,
+        source_enabled: true,
+        build_enabled: false,
+        fields: [
+          { name: "rate", text: "0.40" },
+          {
+            name: "levels",
+            references: [
+              {
+                file_id: "9007199254740995",
+                guid: asset,
+                status: "resolved",
+                target: {
+                  file_index: 2,
+                  class_id: 114,
+                  scalars: [{ name: "count", text: "50" }],
+                },
+              },
+              {
+                target: {
+                  file_index: 4,
+                  scalars: [{ name: "count", text: "60" }],
+                },
+              },
+              { status: "null" },
+              { status: "resolved", target: { file_index: 2 } },
+            ],
+          },
+          { name: "self" },
+          { name: "missing" },
+        ],
+      },
+    },
+  ];
+}
 cliTest(
   "compares an explicit Unity scene and prefab to stripped Android objects in CLI and retained MCP",
   async ({ cli }) => {
-    const root = await createTestTempDirectory("rea-unity-comparison-");
-    const path = join(root, "scene.bundle");
-    const scene_path = join(root, "Scene.unity");
-    const script = join(root, "Counter.cs.meta");
-    const prefab = join(root, "Level.prefab");
-    const guid = "12345678901234567890123456789012";
-    const asset = "a".repeat(32);
-    const header = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
-    await writeFile(
-      scene_path,
-      header +
-        [
-          "--- !u!1 &1000",
-          "GameObject:",
-          "  m_Name: Factory",
-          "  m_Component:",
-          "  - component: {fileID: 1001}",
-          "--- !u!114 &1001",
-          "MonoBehaviour:",
-          "  m_GameObject: {fileID: 1000}",
-          "  m_Enabled: 1",
-          "  m_Script: {fileID: 11500000, guid: " + guid + ", type: 3}",
-          "  rate: 0.40",
-          "  levels:",
-          "  - {fileID: 9007199254740995, guid: " + asset + ", type: 3}",
-          "",
-        ].join("\n"),
-    );
-    await writeFile(script, "fileFormatVersion: 2\nguid: " + guid + "\n");
-    await writeFile(prefab + ".meta", "guid: " + asset + "\n");
-    await writeFile(
-      prefab,
-      header + "--- !u!114 &9007199254740995\nMonoBehaviour:\n  count: 50\n",
-    );
-    const data = buildUnitySerializedFile({
-      types: [1, 114],
-      objects: [0, 1],
-      pathIds: [-9007199254740993n, 44n],
-      payloads: [
-        unityGameObject("Factory", [unityPointer(44n)]),
-        unityBehaviour(unityPointer(5n, 1)),
-      ],
-      externals: [{ path: "scripts.assets" }],
-    });
-    const scripts = buildUnitySerializedFile({
-      types: [115],
-      objects: [0],
-      pathIds: [5n],
-      payloads: [unityString("Counter")],
-    });
-    await writeFile(
+    const {
+      root,
       path,
-      buildUnityFs([
-        { path: "level0", flags: 4, data },
-        { path: "scripts.assets", flags: 4, data: scripts },
-      ]),
-    );
+      scene_path,
+      script,
+      prefab,
+      second,
+      guid,
+      asset,
+      header,
+    } = await sceneWithLevels();
     const inspected = await cli.run({
       arguments: ["inspect-artifact", path, "--detail", "complete", "--json"],
     });
@@ -540,12 +762,13 @@ cliTest(
       occurrence_id,
       class_ids: [114],
       path_ids: ["44"],
+      dependency_graph: true,
       resolve_external: true,
       decode_fields: true,
       project_sources: {
         scene_path,
         script_meta_paths: [script],
-        asset_paths: [prefab],
+        asset_paths: [prefab, second],
       },
     };
     const page = await inspectEvidenceView(
@@ -561,40 +784,11 @@ cliTest(
         { path: script },
         { path: prefab },
         { path: prefab + ".meta" },
+        { path: second },
+        { path: second + ".meta" },
       ],
-      items: [
-        {
-          path_id: "44",
-          script_fields: { status: "no_type_tree" },
-          project_comparison: {
-            status: "candidate",
-            game_object: "Factory",
-            component_file_id: "1001",
-            game_object_file_id: "1000",
-            script_guid: guid,
-            source_enabled: true,
-            build_enabled: false,
-            fields: [
-              { name: "rate", text: "0.40" },
-              {
-                name: "levels",
-                references: [
-                  {
-                    file_id: "9007199254740995",
-                    guid: asset,
-                    status: "resolved",
-                    target: {
-                      file_index: 2,
-                      class_id: 114,
-                      scalars: [{ name: "count", text: "50" }],
-                    },
-                  },
-                ],
-              },
-            ],
-          },
-        },
-      ],
+      dependency_graph: sceneGraph,
+      items: sceneComparison(guid, asset),
     });
     const call = await cli.sharedMcpCall!();
     await callOk(call, "open_binary", { path });
@@ -610,6 +804,7 @@ cliTest(
       expect(pageOf(mcp.structuredContent)).toMatchObject({
         items: page.items,
         project_files: page.project_files,
+        dependency_graph: page.dependency_graph,
       });
       const invalid = await call("inspect_analysis_view", {
         source,
@@ -630,7 +825,16 @@ cliTest(
             project_comparison: {
               fields: [
                 { name: "rate" },
-                { references: [{ status: "missing_object" }] },
+                {
+                  references: [
+                    { status: "missing_object" },
+                    { status: "resolved" },
+                    { status: "null" },
+                    { status: "missing_object" },
+                  ],
+                },
+                { name: "self" },
+                { name: "missing" },
               ],
             },
           },
@@ -639,6 +843,13 @@ cliTest(
       expect(fresh.project_files?.[2]?.sha256).not.toEqual(
         page.project_files?.[2]?.sha256,
       );
+      expect(fresh.dependency_graph?.nodes).not.toContainEqual(
+        expect.objectContaining({ file_index: 2 }),
+      );
+      expect(fresh.dependency_graph?.edges[5]).toMatchObject({
+        to: null,
+        status: "missing_object",
+      });
     } finally {
       await callOk(call, "close_binary");
     }

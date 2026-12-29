@@ -1298,6 +1298,9 @@ With `resolve_external: true`, pass `project_sources` to
 [compare a scene with the build](../unityfs.md#compare-a-scene-with-the-build).
 Check `project_comparison.status` and the digests in `project_files` before
 using source candidates. Scene and asset values describe the selected files.
+Set `dependency_graph: true` to [trace dependencies on an object page](../unityfs.md#trace-dependencies-on-an-object-page).
+Use `row_index` to look up each edge's source record and `coverage.next_offset`
+to continue. Node positions apply only to the returned page.
 The other collection, `format_record_headers`, pages the per-record headers a
 root artifact retains only a window of inline, such as a systemd journal's
 object headers past the first 32. The caller names the root file in the view's

@@ -1206,3 +1206,9 @@ bytes per input UTF-16 code unit against 64 MiB. Select fewer project files
 or a smaller text scene when these limits apply. For a large comparison,
 use a single PathID and select only the assets it references. Omit
 `project_sources` to read the build on its own. These allowances are fixed.
+
+With `dependency_graph: true`, nodes, edges and their source rows share the
+1 MiB analysis-view page allowance. Each row and its links stay together.
+Follow `coverage.next_offset` when `byte_limited` is true. If the first row
+and its graph cannot fit, omit `dependency_graph` to read the original
+links or select fewer project assets.

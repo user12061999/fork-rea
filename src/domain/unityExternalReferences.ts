@@ -9,7 +9,7 @@ import {
 } from "./unityAsset.js";
 import type { UnityObjectTable } from "./unitySerializedFile.js";
 
-const file = z.strictObject({
+export const unityExternalFileSchema = z.strictObject({
   occurrence_id: prefixedDigestSchema("occ"),
   member_index: uint32.exactOptional(),
   sha256: digestSchema,
@@ -48,12 +48,12 @@ export const unityExternalResolutionSchema = z.discriminatedUnion("status", [
   z.strictObject({
     status: z.enum(["missing_object", "ambiguous_object"]),
     declaration,
-    file,
+    file: unityExternalFileSchema,
   }),
   z.strictObject({
     status: z.literal("matched"),
     declaration,
-    file,
+    file: unityExternalFileSchema,
     object: targetObject,
   }),
 ]);
@@ -66,7 +66,7 @@ interface Link {
 }
 
 export interface UnityExternalTarget {
-  readonly file: z.output<typeof file>;
+  readonly file: z.output<typeof unityExternalFileSchema>;
   readonly objectCount: number;
 }
 

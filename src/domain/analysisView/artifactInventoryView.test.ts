@@ -240,6 +240,91 @@ it("charges repeated external names to each delivered object and gives a usable 
   );
 });
 
+it("pages Unity graph roots atomically and keeps duplicate PathIDs separate", () => {
+  const { source, view } = unityInventory();
+  const root = (index: number, count: number): UnityObjectRecord => ({
+    index,
+    path_id: "1",
+    type_index: 0,
+    class_id: 1,
+    class_name: "GameObject",
+    byte_offset: 304 + index * 65536,
+    byte_size: 65536,
+    name: "Factory",
+    payload_status: "read",
+    links: Array.from({ length: count }, (_, i) => ({
+      field: "m_Component",
+      file_id: 0,
+      path_id: String(i + 2 + index * count),
+      resolution: "local",
+      target_index: i + 2 + index * count,
+      target_class_id: 114,
+    })),
+  });
+  const items = [root(0, 2100), root(1, 2100)];
+  const all = { ...source, formatRecordPage: { items, total: 2 } };
+  const selector = { ...view, dependency_graph: true };
+  expect(page(all, { ...view, dependency_graph: false })).toMatchObject({
+    coverage: { examined: 2 },
+  });
+  const first = page(all, selector);
+  expect(first).toMatchObject({
+    byte_limited: true,
+    coverage: { examined: 1, next_offset: 1, exhausted: false },
+  });
+  const last = page(
+    { ...source, formatRecordPage: { items: items.slice(1), total: 2 } },
+    { ...selector, offset: first.coverage.next_offset },
+  );
+  expect(last.coverage).toMatchObject({
+    examined: 1,
+    next_offset: null,
+    exhausted: true,
+  });
+  for (const [index, result] of [first, last].entries()) {
+    const graph = result.dependency_graph!;
+    expect(graph.nodes).toHaveLength(2101);
+    expect(graph.edges).toHaveLength(2100);
+    expect(graph.nodes[0]).toMatchObject({
+      kind: "build",
+      index,
+      path_id: "1",
+    });
+    expect(
+      graph.edges.every(
+        (e, i) => e.row_index === index && e.from === 0 && e.to === i + 1,
+      ),
+    ).toBe(true);
+    expect(
+      Buffer.byteLength(JSON.stringify(sealAnalysisView(result))),
+    ).toBeLessThanOrEqual(ANALYSIS_VIEW_PAGE_BYTES);
+  }
+  const duplicates = page(
+    {
+      ...source,
+      formatRecordPage: { items: [root(0, 0), root(1, 0)], total: 2 },
+    },
+    selector,
+  );
+  expect(duplicates.dependency_graph?.nodes).toMatchObject([
+    { index: 0 },
+    { index: 1 },
+  ]);
+  const empty = page(
+    { ...source, formatRecordPage: { items: [], total: 0 } },
+    selector,
+  );
+  expect(empty.dependency_graph).toEqual({ nodes: [], edges: [] });
+  const tooLarge = projectArtifactInventoryView(
+    { ...source, formatRecordPage: { items: [root(0, 4800)], total: 1 } },
+    artifactInventoryViewRequestSchema.parse(selector),
+  );
+  if (tooLarge.ok) throw new Error("Expected a graph budget error");
+  expect(projectAnalysisError(tooLarge.error).remediation.action).toContain(
+    "Omit dependency_graph",
+  );
+});
+
 it("fits sorted archive members to the page budget and resumes without losing rows", () => {
   const inventory = freshInventory();
   const [root, child] = inventory.occurrences;

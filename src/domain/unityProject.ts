@@ -5,6 +5,7 @@ import { absoluteLocalPathStringSchema } from "./localPath.js";
 import { unityPathIdSchema } from "./unityAsset.js";
 
 const guid = z.string().regex(/^[0-9a-fA-F]{32}$/u);
+export const unityScriptFileId = "11500000";
 export const unityProjectSourcesSchema = z.strictObject({
   scene_path: absoluteLocalPathStringSchema.regex(/\.unity$/iu),
   script_meta_paths: z
@@ -23,20 +24,21 @@ export const unityProjectFilesSchema = z.array(
 );
 export type UnityProjectFiles = z.output<typeof unityProjectFilesSchema>;
 const scalar = z.strictObject({ name: z.string(), text: z.string() });
+export const unityProjectReferenceStatusSchema = z.enum([
+  "null",
+  "local",
+  "unselected",
+  "ambiguous_guid",
+  "missing_object",
+  "ambiguous_object",
+  "invalid_asset",
+  "resolved",
+]);
 const reference = z.strictObject({
   file_id: unityPathIdSchema,
   guid: guid.exactOptional(),
   type: z.int32().exactOptional(),
-  status: z.enum([
-    "null",
-    "local",
-    "unselected",
-    "ambiguous_guid",
-    "missing_object",
-    "ambiguous_object",
-    "invalid_asset",
-    "resolved",
-  ]),
+  status: unityProjectReferenceStatusSchema,
   target: z
     .strictObject({
       file_index: uint32,

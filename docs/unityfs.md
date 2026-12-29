@@ -227,6 +227,38 @@ because different prefabs can reuse an ID. Other statuses preserve null
 or unresolved references. A candidate cannot prove the source revision,
 the contents of a stripped build, or which level ran.
 
+## Trace dependencies on an object page
+
+Add `"dependency_graph": true` to the `unity_objects` view. To find a
+component's owner and script, select `class_ids: [114]` and enable
+`resolve_external`. For typed pointer fields, also enable `decode_fields`.
+To trace prefab references from a matching scene component, include the
+[selected project files](#compare-a-scene-with-the-build). The graph uses
+only the facts collected for this page. It opens no additional files.
+
+In `dependency_graph.edges`, `from` and `to` are zero-based positions in
+`dependency_graph.nodes`. A null `to` keeps a null or unresolved pointer.
+Check `status` and find the source item whose `index` equals `row_index`.
+
+| Edge kind   | What to follow                                                                                                                                                           |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `build`     | `links[link_index]` holds the original pointer. `field_name` identifies a decoded script field. A `matched` external target is inferred from its file path and PathID.   |
+| `candidate` | The build component may correspond to this scene component. Check `project_comparison` before using scene values.                                                        |
+| `scene`     | The scene component points to its owner or selected script. The script node identifies the selected `.cs.meta` and the script fileID.                                    |
+| `reference` | Use `project_comparison.fields[field_index].references[reference_index]` for the source pointer, GUID and any resolved target. Repeated references keep their positions. |
+
+For example, if a scene field called `levels` points to ten prefabs,
+follow its `reference` edges by `reference_index`. Look up each target's
+`file_index` in `project_files`. The order comes from the scene field.
+REA cannot infer the order in which the game loads those levels.
+
+Use `coverage.next_offset` to continue. Node positions restart on each page.
+Combine build nodes by the selected occurrence, optional bundle member index
+and object-table index. External nodes carry their own `file` identity.
+Combine project objects by selected file path, digest and fileID. A page
+can include a target whose own outgoing links have yet to be examined.
+Missing TypeTrees, unsupported fields and unmatched candidates leave gaps.
+
 ## Distinguish an empty file from an empty directory
 
 Use the occurrence's `entry_kind` when comparing the inventory with an

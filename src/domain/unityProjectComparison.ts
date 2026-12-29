@@ -3,11 +3,12 @@ import { isMap, isSeq, type YAMLMap } from "yaml";
 import { Budget } from "./budget.js";
 import { captureParseFailure, malformedInput } from "./parseFailure.js";
 import type { UnityObjectPage, UnityObjectRecord } from "./unityObjectPage.js";
-import type {
-  UnityProjectComparison,
-  UnityProjectField,
-  UnityProjectReference,
-  UnityProjectSources,
+import {
+  unityScriptFileId,
+  type UnityProjectComparison,
+  type UnityProjectField,
+  type UnityProjectReference,
+  type UnityProjectSources,
 } from "./unityProject.js";
 import {
   customFields,
@@ -145,7 +146,7 @@ function projectIndex(
     if (!doc || doc.class_id !== 114 || doc.stripped) continue;
     const map = objectMap(doc);
     const script = sourcePointer(map.get("m_Script", true));
-    if (!script?.guid || script.file_id !== "11500000") continue;
+    if (!script?.guid || script.file_id !== unityScriptFileId) continue;
     const key = script.guid.toLowerCase();
     const path = guids.get(key);
     if (!path || assets.has(key)) continue;

@@ -4,6 +4,7 @@ import { nativeInventoryOperationSchema } from "../native/nativeInventory.js";
 import type { NativeObservationOperation } from "../native/nativeOperations.js";
 import { z } from "zod";
 import { unityProjectFilesSchema } from "../unityProject.js";
+import { unityDependencyGraphSchema } from "./unityDependencyGraph.js";
 import { fileStringsPageViewResultSchema } from "./summarySchemas/fileStringsSummarySchema.js";
 import { SHARED_VIEW_PARENT_OPERATIONS } from "./retainedViewOperations.js";
 import { retainedSummaryViewResultSchema } from "./retainedSummaryViewResults.js";
@@ -780,6 +781,7 @@ export const analysisViewResultSchema = z.discriminatedUnion("kind", [
     source_complete: z.boolean(),
     items: artifactInventoryItemsSchema,
     project_files: unityProjectFilesSchema.exactOptional(),
+    dependency_graph: unityDependencyGraphSchema.exactOptional(),
     byte_limited: z.literal(true).optional(),
     ...viewResultBase,
   }),
